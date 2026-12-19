@@ -120,19 +120,34 @@
   }
   const POLL=50, TARGET_TIMEOUT=1800, START_TIMEOUT=2200, POTION_TIMEOUT=1800, HP_TIMEOUT=450, RETRY_TIMEOUT=1800, SHOT_RETRY=5000;
   class Controller {
-    constructor(adapter,settings=C.DEFAULTS,now=nowDefault) {
-      this.adapter=adapter;this.config=C.config(settings);this.now=now;
+    constructor(adapter,settings=C.DEFAULTS,now=nowDefault,rng=Math.random) {
+      this.adapter=adapter;this.settings=C.config(settings);this.rng=rng;this.config=C.cycleConfig(this.settings,rng);this.now=now;
+      this.cycleHadCare=false;this.groupContinuing=false;
       this.running=false;this.dry=false;this.active=new Set();this.settling=new Map();this.blocked=new Map();this.loss=new Map();
       this.pending=null;this.last=null;this.shotRequests=new Map();this.shotNotice='';this.logs=[];this.status='Остановлен';this.timer=null;this.errors=0;
     }
     log(line) { this.logs.unshift({time:new Date().toLocaleTimeString('ru-RU'),line}); if(this.logs.length>35)this.logs.length=35; }
-    setConfig(settings) { this.config=C.config(settings); }
+    setConfig(settings) {
+      this.settings=C.config(settings);
+      // Changing an unrelated setting must not select new thresholds mid-cycle.
+      this.config=C.cycleConfig(this.settings,this.rng,this.config,[]);
+      this.config.groupContinuing=this.groupContinuing;
+    }
+    nextHealthCycle(){
+      this.config=C.cycleConfig(this.settings,this.rng,this.config,C.RANGE_KEYS.filter(k=>k!=='potionMp'));
+      this.cycleHadCare=false;this.groupContinuing=false;this.config.groupContinuing=false;
+    }
+    refreshActive(s){
+      this.active=C.updateActive(s.group,this.active,this.config);
+      if(this.active.size)this.cycleHadCare=true;
+    }
     start(dry=false,autoTimer=true) {
       if (this.running) return true;
       let s;
       try { s=this.adapter.capture(); } catch(e) { this.status='Ошибка чтения клиента';this.log(String(e));return false; }
       if (!s || !C.alive(s.self)) { this.status='Войди живым персонажем в игру';return false; }
       if (!Object.values(s.skills).some(d=>d.level>0)) { this.status='Лечащие скиллы не найдены';return false; }
+      this.config=C.cycleConfig(this.settings,this.rng);this.cycleHadCare=false;this.groupContinuing=false;
       this.running=true;this.dry=dry;this.game=s.game;this.network=s.network;this.character=s.self.id;this.active=new Set();this.loss.clear();this.blocked.clear();this.settling.clear();this.pending=null;this.errors=0;this.last=s;this.shotRequests.clear();this.shotNotice='';
       this.log(dry?'Симуляция: команды не отправляются':'Лечение включено');
       this.status=dry?'Симуляция':'Активен';
@@ -183,7 +198,7 @@
       if(!C.alive(s.self)){this.stop('Остановлен: бишоп погиб');return;}
       this.updateLoss(s,t);
       for(const [k,until] of this.blocked)if(t>=until)this.blocked.delete(k);
-      this.active=C.updateActive(s.group,this.active,this.config);
+      this.refreshActive(s);
       // A completed gauge can precede the HP packet. Suppress only affected patients;
       // other injured characters are still eligible immediately.
       for(const [id,q] of this.settling){
@@ -191,6 +206,12 @@
         if(C.alive(p) && q.balance && p.hp<q.hp && C.pct(p.hp,p.maxHp)<this.config.finish)this.active.add(id);
         if(!C.alive(p) || t>=q.until || (!q.balance && p.hp>=p.maxHp*this.config.finish/100) || Math.abs(p.hp-q.hp)>=q.minChange)
           this.settling.delete(id);
+      }
+      // Do not reselect thresholds until every active patient is done and the last
+      // heal has settled. Keep the chosen thresholds while waiting for an injured target.
+      if(this.cycleHadCare && !this.active.size && !this.pending && !this.settling.size){
+        this.nextHealthCycle();
+        this.refreshActive(s);
       }
       const choose=()=>C.choose(s,this.active,this.config,new Set(this.blocked.keys()),new Set(this.settling.keys()));
       if(this.dry){
@@ -203,7 +224,7 @@
       this.maintainShots(s,t,s.cast===0&&(!q||q.phase==='target'));
       if(q?.phase==='potion'){
         if(s.potions<q.count || (s.potionReceived!==null && s.potionReceived!==q.received)) {
-          this.pending=null;this.errors=0;this.log('Зелье маны подтверждено');
+          this.pending=null;this.errors=0;this.config.potionMp=C.sampleThreshold(this.settings,'potionMp',this.rng);this.log('Зелье маны подтверждено');
         }else if(t>=q.until)this.fail(q.action,'Зелье: нет подтверждения');
         else {this.status='Ожидаем подтверждение зелья';return;}
       } else if(q?.phase==='target'){
@@ -216,7 +237,7 @@
         }else if(t>=q.until)this.fail(q.action,'Цель не подтвердилась');
         else {this.status='Выбор цели';return;}
       } else if(q?.phase==='start'){
-        if(s.cast>0 && s.castStart!==q.gaugeBefore){q.phase='casting';q.until=t+Math.max(30000,s.cast+5000);q.baseline=this.baseline(s,q.action);this.status=`Каст: ${SKILLS[q.action.key].name}`;return;}
+        if(s.cast>0 && s.castStart!==q.gaugeBefore){if(q.action.key==='group'){this.groupContinuing=true;this.config.groupContinuing=true;}q.phase='casting';q.until=t+Math.max(30000,s.cast+5000);q.baseline=this.baseline(s,q.action);this.status=`Каст: ${SKILLS[q.action.key].name}`;return;}
         const state=s.skills[q.action.key];
         // In a throttled tab a complete short cast may have happened between ticks.
         if(s.cast===0 && state?.cdStart!==null && state?.cdStart!==q.cdBefore){this.finish(s,q,t);}
@@ -270,12 +291,13 @@
       if(!fresh || fresh.game!==this.game || fresh.network!==this.network || fresh.self.id!==this.character || !C.alive(fresh.self))return;
       if(fresh.cast!==0 || !fresh.skills[a.key]?.ready || (a.targetId!==null&&fresh.target!==a.targetId))return;
       for(const p of fresh.group)p.lossRate=this.loss.get(p.id)?.rate??p.lossRate??0;
-      this.active=C.updateActive(fresh.group,this.active,this.config);
+      this.refreshActive(fresh);
       const current=C.choose(fresh,this.active,this.config,new Set(this.blocked.keys()),new Set(this.settling.keys()));
       if(!current || current.key!==a.key || current.targetId!==a.targetId)return;
       s=fresh;a=current;
       this.maintainShots(s,t);
-      for(const id of a.affected){const p=s.group.find(p=>p.id===id);if(C.alive(p)&&C.pct(p.hp,p.maxHp)<this.config.finish&&(this.active.has(id)||C.pct(p.hp,p.maxHp)<this.config.groupStart||a.key==='balance'||a.key==='bene'))this.active.add(id);}
+      for(const id of a.affected){const p=s.group.find(p=>p.id===id);if(C.alive(p)&&C.pct(p.hp,p.maxHp)<this.config.finish&&(this.active.has(id)||C.pct(p.hp,p.maxHp)<=this.config.groupStart||a.key==='balance'||a.key==='bene'))this.active.add(id);}
+      if(this.active.size)this.cycleHadCare=true;
       this.pending={phase:'start',action:a,until:t+START_TIMEOUT,gaugeBefore:s.castStart,cdBefore:s.skills[a.key].cdStart,baseline:this.baseline(s,a)};
       this.adapter.cast(s,a.skillId);
       const target=s.group.find(p=>p.id===a.targetId);
@@ -283,6 +305,7 @@
       this.status=`Запрос: ${SKILLS[a.key].name}`;
     }
     finish(s,q,t){
+      if(q.action.key==='group'){this.groupContinuing=true;this.config.groupContinuing=true;}
       this.pending=null;this.errors=0;
       for(const [id,hp] of q.baseline){
         const p=s.group.find(p=>p.id===id);if(!C.alive(p))continue;

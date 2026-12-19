@@ -14,10 +14,11 @@
     balance: { id: 1335, name: 'Balance Life',        mp: 123, power: 0,    heal: 0,   time: 3129, ore: 0, group: true },
     bene:    { id: 1271, name: 'Benediction',         mp: 214, power: 0,    heal: 0,   time: 4381, ore: 0, group: true }
   });
-  const DEFAULTS = Object.freeze({ start: 80, finish: 95, emergency: 65, restoreDeficit: 30,
-    groupStart: 80, groupMin: 2, balanceCritical: 30, balanceSafe: 45, beneCritical: 25,
-    potionMp: 60, singleRange: 600, groupRange: 740,
+  const DEFAULTS = Object.freeze({ start: 78, startMax:90, finish: 95, finishMax:100, emergency: 50, emergencyMax:65, restoreDeficit: 30,
+    groupStart: 78, groupStartMax:90, groupMin: 2, balanceCritical: 30, balanceSafe: 45, beneCritical: 25,
+    potionMp: 60, potionMpMax:70, singleRange: 600, groupRange: 740,
     skills: Object.freeze(Object.fromEntries(Object.keys(SKILLS).map(k => [k,true]))), potion: true });
+  const RANGE_KEYS=Object.freeze(['start','finish','emergency','groupStart','potionMp']);
   const finite = Number.isFinite;
   const pct = (hp, max) => max > 0 ? 100 * hp / max : 0;
   const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo,x));
@@ -26,20 +27,35 @@
     for (const k of Object.keys(DEFAULTS)) {
       if (typeof DEFAULTS[k] === 'number' && raw[k] !== '' && raw[k] !== null && finite(Number(raw[k]))) c[k] = Number(raw[k]);
     }
-    c.finish = clamp(c.finish, 1, 100);
-    c.start = clamp(c.start, 1, c.finish);
-    c.emergency = clamp(c.emergency, 1, c.start);
-    c.groupStart = clamp(c.groupStart,1,c.finish);
+    function normalize(k, max=100) {
+      const hi=k+'Max';
+      const a=clamp(Math.round(c[k]),1,max), b=clamp(Math.round(c[hi]),1,max);
+      c[k]=Math.min(a,b);c[hi]=Math.max(a,b);
+    }
+    normalize('finish');
+    normalize('start',c.finish);
+    normalize('groupStart',c.finish);
+    normalize('emergency',c.start);
+    normalize('potionMp');
     c.groupMin = Math.round(clamp(c.groupMin,2,9));
     c.restoreDeficit = clamp(c.restoreDeficit, 30, 99);
     c.balanceCritical = clamp(c.balanceCritical,1,c.start);
     c.balanceSafe = clamp(c.balanceSafe,c.balanceCritical,100);
     c.beneCritical = clamp(c.beneCritical,1,c.start);
-    c.potionMp = clamp(c.potionMp,1,100);
     c.singleRange = clamp(c.singleRange,1,600);
     c.groupRange = clamp(c.groupRange,1,740);
     for (const k of Object.keys(SKILLS)) if (typeof raw.skills?.[k] === 'boolean') c.skills[k] = raw.skills[k];
     if (typeof raw.potion === 'boolean') c.potion = raw.potion;
+    return c;
+  }
+  // Sample inclusive integer boundaries once, then carry them through the whole cycle.
+  function sampleThreshold(settings,k,rng=Math.random) {
+    const lo=settings[k],hi=settings[k+'Max'];
+    return lo===hi?lo:lo+Math.min(hi-lo,Math.max(0,Math.floor(rng()*(hi-lo+1))));
+  }
+  function cycleConfig(settings,rng=Math.random,previous=null,keys=RANGE_KEYS) {
+    const c={...settings,skills:{...settings.skills}};
+    for(const k of RANGE_KEYS)c[k]=!previous||keys.includes(k)?sampleThreshold(settings,k,rng):clamp(previous[k],settings[k],settings[k+'Max']);
     return c;
   }
   function alive(p) { return p && !p.dead && finite(p.hp) && finite(p.maxHp) && p.hp > 0 && p.maxHp > 0; }
@@ -64,6 +80,7 @@
     const single = group.filter(p=>inRange(p,c.singleRange) && !settling.has(p.id));
     const groupReady = groupAll.every(p=>!settling.has(p.id));
     const groupCare = groupAll.filter(p=>need(p) || hpct(p)<=c.groupStart);
+    const massCare = groupAll.filter(p=>hpct(p)<=c.groupStart || (c.groupContinuing===true && need(p)));
     const urgent = p => hpct(p) <= c.emergency;
     const ranked = [...single].sort((a,b)=>hpct(a)-hpct(b) || (b.lossRate||0)-(a.lossRate||0) || Number(b.self)-Number(a.self));
     const candidate = ranked.find(need);
@@ -95,12 +112,12 @@
     const emergency = ranked.find(p=>need(p)&&urgent(p)&&ready('battle',p));
     if (emergency) return action('battle',emergency,'Критически низкое HP');
     // Group Heal requires at least two wounded/ongoing patients, and a useful aggregate gain.
-    if (groupReady && groupCare.length>=c.groupMin && ready('group')) {
-      const total = groupCare.reduce((n,p)=>n+heal('group',p),0);
+    if (groupReady && massCare.length>=c.groupMin && ready('group')) {
+      const total = massCare.reduce((n,p)=>n+heal('group',p),0);
       const singleBest = candidate ? Math.max(heal('major',candidate),heal('battle',candidate)) : SKILLS.major.heal;
       // Compare useful HP per cast time rather than raw skill power.
       if (total > singleBest && total/time('group') >= singleBest/time('major'))
-        return action('group',null,`Массовый хил · ${groupCare.length} раненых`,groupAll);
+        return action('group',null,`Массовый хил · ${massCare.length} раненых`,groupAll);
     }
     for (const p of ranked.filter(need)) {
       const restore = Math.min(deficit(p),p.maxHp*0.30);
@@ -121,5 +138,5 @@
     return c.potion && alive(s?.self) && s.self.maxMp>0 && pct(s.self.mp,s.self.maxMp)<=c.potionMp &&
       s.potions>0 && s.potionCooldown===0;
   }
-  return {ITEMS,SKILLS,DEFAULTS,config,pct,alive,inRange,updateActive,choose,potionNeeded};
+  return {ITEMS,SKILLS,DEFAULTS,RANGE_KEYS,config,sampleThreshold,cycleConfig,pct,alive,inRange,updateActive,choose,potionNeeded};
 });

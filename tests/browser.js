@@ -47,8 +47,8 @@ const fs=require('node:fs');const os=require('node:os');const path=require('node
  await panel.getByRole('button',{name:'Выключить'}).click();
  // Settings, collapse, and restart without auto-running.
  await panel.getByText('Настройки лечения',{exact:true}).click();
- await panel.getByText('Окончание лечения (%)',{exact:true}).locator('..').locator('input').fill('94');
- await panel.getByText('Окончание лечения (%)',{exact:true}).locator('..').locator('input').press('Tab');
+ await panel.getByRole('spinbutton',{name:'Окончание лечения (%) минимум',exact:true}).fill('94');
+ await panel.getByRole('spinbutton',{name:'Окончание лечения (%) минимум',exact:true}).press('Tab');
  assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('bishop-helper-v01-settings')).finish),94);
  await panel.getByText('Настройки лечения',{exact:true}).click();
  await panel.locator('#fold').click();assert(!(await panel.locator('#window').isVisible()));assert(await panel.locator('#mini').isVisible());await panel.locator('#mini').click();assert(await panel.locator('#window').isVisible());

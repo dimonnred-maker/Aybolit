@@ -2,7 +2,7 @@
 const assert=require('node:assert/strict');
 const C=require('../core.js');
 const {Adapter,Controller,itemCooldown,distance,blessedShotState,shotStatus}=require('../client.js');
-const conf=C.config();
+const conf=C.config({start:80,startMax:80,finish:95,finishMax:95,emergency:65,emergencyMax:65,groupStart:80,groupStartMax:80,potionMp:60,potionMpMax:60});
 let passed=0;
 function test(name,fn){try{fn();console.log('PASS',name);passed++;}catch(e){console.error('FAIL',name,e);process.exitCode=1;}}
 function person(id,hp,maxHp=5000,extra={}){return {id,name:'Player '+id,hp,maxHp,mp:4000,maxMp:4000,distance:id===1?0:100,self:id===1,dead:false,...extra};}
@@ -11,7 +11,7 @@ function snapshot(group=[person(1,5000),person(2,5000)],extra={}){
   return {self:group[0],group,skills,ore:300,potions:10,holyWater:30,cast:0,castStart:null,target:2,game:{},network:{},potionCooldown:0,potionObjectId:44,potionReceived:null,...extra};
 }
 function decide(s,active=new Set(),c=conf){const a=C.updateActive(s.group,active,c);return C.choose(s,a,c);}
-function fake(initial){let t=0,s=initial;const requests=[];const a={capture:()=>s,select:(_s,id)=>requests.push(['target',id]),cast:(_s,id)=>requests.push(['cast',id]),drink:()=>requests.push(['potion']),enableShots:(s)=>requests.push(['autoShot',s.shots.itemId,true])};const ctrl=new Controller(a,conf,()=>t);return {ctrl,requests,s,step(ms=50){t+=ms;ctrl.tick();},replace(group){s.group=group;s.self=group[0];},now:()=>t};}
+function fake(initial,settings=conf,rng=Math.random){let t=0,s=initial;const requests=[];const a={capture:()=>s,select:(_s,id)=>requests.push(['target',id]),cast:(_s,id)=>requests.push(['cast',id]),drink:()=>requests.push(['potion']),enableShots:(s)=>requests.push(['autoShot',s.shots.itemId,true])};const ctrl=new Controller(a,settings,()=>t,rng);return {ctrl,requests,s,step(ms=50){t+=ms;ctrl.tick();},replace(group){s.group=group;s.self=group[0];},now:()=>t};}
 
 test('No healing above 80% prior to activation',()=>assert.equal(decide(snapshot([person(1,5000),person(2,4001)])),null));
 test('Start at or below 80%, keep healing through 89%, stop at 95%',()=>{
@@ -182,5 +182,74 @@ test('Changed character or network cannot auto-resume after loading',()=>{
  const f=liveFixture();f.ctrl.start(false,false);f.n.actors.inWorld=false;f.step();assert(f.ctrl.running);
  f.me.objectId=99;f.step();assert(!f.ctrl.running);
  const g=liveFixture();g.ctrl.start(false,false);g.g.manNetwork={...g.n};g.step();assert(!g.ctrl.running);
+});
+test('0.1.6 default ranges and inclusive endpoint sampling',()=>{
+ const c=C.config(),pairs={start:[78,90],groupStart:[78,90],emergency:[50,65],finish:[95,100],potionMp:[60,70]};
+ for(const [k,[lo,hi]] of Object.entries(pairs)){
+   assert.equal(c[k],lo);assert.equal(c[k+'Max'],hi);
+   assert.equal(C.sampleThreshold(c,k,()=>0),lo);
+   assert.equal(C.sampleThreshold(c,k,()=>0.999999),hi);
+   assert.equal(C.sampleThreshold(c,k,()=>0.5),lo+Math.floor((hi-lo+1)/2));
+ }
+});
+test('Invalid and reversed ranges normalize and preserve threshold ordering',()=>{
+ const c=C.config({start:99,startMax:91,finish:95,finishMax:102,emergency:100,emergencyMax:70,potionMp:-2,potionMpMax:999});
+ assert.deepEqual([c.start,c.startMax],[91,95]);assert.deepEqual([c.finish,c.finishMax],[95,100]);
+ assert.deepEqual([c.emergency,c.emergencyMax],[70,91]);assert.deepEqual([c.potionMp,c.potionMpMax],[1,100]);
+});
+test('Equal endpoints yield exactly fixed thresholds',()=>{
+ const c=C.cycleConfig(conf,()=>{throw Error('fixed thresholds must not sample')});
+ for(const k of C.RANGE_KEYS)assert.equal(c[k],conf[k]);
+});
+test('Health threshold stays stable from idle through selection/cast/settling until all patients heal',()=>{
+ let r=0, draws=0;const f=fake(snapshot([person(1,5000),person(2,4500)],{target:0}),C.DEFAULTS,()=>{draws++;return r;});
+ f.ctrl.start(false,false);const initial=draws;assert.equal(f.ctrl.config.start,78);r=.9999;
+ for(let i=0;i<5;i++)f.step();assert.equal(draws,initial);assert.deepEqual(f.requests,[]);
+ f.s.group[1].hp=3800;f.step();assert.deepEqual(f.requests,[['target',2]]);
+ f.s.target=2;f.step();assert.deepEqual(f.requests,[['target',2],['cast',1401]]);
+ f.s.cast=3000;f.s.castStart=100;f.step();f.s.cast=0;f.step();assert.equal(draws,initial);
+ f.s.group[1].hp=4700;f.step();assert.equal(f.ctrl.config.finish,95);
+ f.s.cast=3000;f.s.castStart=200;f.step();f.s.cast=0;f.s.group[1].hp=5000;f.step();f.step();
+ assert.equal(f.ctrl.config.start,90);assert.equal(f.ctrl.config.finish,100);assert.equal(f.ctrl.config.potionMp,60);assert.equal(draws,initial+4);
+});
+test('Mana threshold changes only on confirmed potion, not failed request or other heal cycle',()=>{
+ let r=0;const f=fake(snapshot([person(1,5000,5000,{mp:2300})]),C.DEFAULTS,()=>r);
+ f.ctrl.start(false,false);r=.9999;f.step();assert.equal(f.ctrl.config.potionMp,60);
+ f.step(1801);assert.equal(f.ctrl.config.potionMp,60);f.step(1801);assert.equal(f.ctrl.config.potionMp,60);
+ f.s.potions=9;f.s.potionCooldown=20000;f.s.potionReceived=1;f.step();assert.equal(f.ctrl.config.potionMp,70);
+ assert.equal(f.ctrl.config.start,78);
+});
+test('Independent mass threshold starts group heal only at chosen threshold; ongoing group may finish',()=>{
+ const c={...conf,start:90,groupStart:78,groupContinuing:false};
+ const s=snapshot([person(1,4250),person(2,4250)]);
+ assert.equal(decide(s,new Set(),c).key,'major');
+ s.self.hp=3900;s.group[1].hp=3900;assert.equal(decide(s,new Set(),c).key,'group');
+ s.self.hp=4250;s.group[1].hp=4250;c.groupContinuing=true;
+ assert.equal(decide(s,new Set([1,2]),c).key,'group');
+});
+test('Emergency lower/upper thresholds and actual 100 percent finish',()=>{
+ for(const r of [0,.99999]){
+   const c=C.cycleConfig(C.config(),()=>r);const hp=c.emergency*50;
+   assert.equal(decide(snapshot([person(1,5000),person(2,hp)]),new Set(),c).key,'battle');
+   assert.notEqual(decide(snapshot([person(1,5000),person(2,hp+1)]),new Set(),c).key,'battle');
+ }
+ const c=C.cycleConfig(C.config(),()=>.99999);
+ assert(C.updateActive([person(2,4999)],new Set([2]),c).has(2));
+ assert(!C.updateActive([person(2,5000)],new Set([2]),c).has(2));
+});
+test('Non-range setting edit does not resample active thresholds',()=>{
+ let r=0,draws=0;const f=fake(snapshot(),C.DEFAULTS,()=>{draws++;return r;});
+ f.ctrl.start(false,false);const baseline=draws;r=.99;
+ f.ctrl.setConfig({...f.ctrl.settings,singleRange:500});
+ assert.equal(f.ctrl.config.singleRange,500);assert.equal(f.ctrl.config.start,78);assert.equal(draws,baseline);
+ f.ctrl.setConfig({...f.ctrl.settings,start:85,startMax:85});assert.equal(f.ctrl.config.start,85);
+});
+test('Group start at its exact threshold activates both patients even above individual start',()=>{
+ const settings=C.config({...conf,start:78,startMax:78,groupStart:80,groupStartMax:80});
+ const f=fake(snapshot([person(1,4000),person(2,4000)]),settings);
+ f.ctrl.start(false,false);f.step();
+ assert.deepEqual(f.requests,[['cast',1402]]);
+ assert(f.ctrl.active.has(1));assert(f.ctrl.active.has(2));
+ f.s.cast=3000;f.s.castStart=100;f.step();assert(f.ctrl.config.groupContinuing);
 });
 console.log(`\n${passed} checks passed`);

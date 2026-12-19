@@ -45,9 +45,18 @@ PASS Recheck rejects target that moves between decision and sending a heal
 PASS Recheck rejects group heal when a patient disappears between decision and send
 PASS Unknown party member blocks unsafe Balance Life prediction
 PASS Changed character or network cannot auto-resume after loading
+PASS 0.1.6 default ranges and inclusive endpoint sampling
+PASS Invalid and reversed ranges normalize and preserve threshold ordering
+PASS Equal endpoints yield exactly fixed thresholds
+PASS Health threshold stays stable from idle through selection/cast/settling until all patients heal
+PASS Mana threshold changes only on confirmed potion, not failed request or other heal cycle
+PASS Independent mass threshold starts group heal only at chosen threshold; ongoing group may finish
+PASS Emergency lower/upper thresholds and actual 100 percent finish
+PASS Non-range setting edit does not resample active thresholds
+PASS Group start at its exact threshold activates both patients even above individual start
 
-47 checks passed
-PASS actual 0.1.5 payload: SHA-256 and 0.1.4 -> 0.1.5 startup update
+56 checks passed
+PASS actual 0.1.6 payload: SHA-256 and 0.1.5 -> 0.1.6 startup update
 PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures
 PASS compact panel, static reference, collapsed sections, controls, saved settings and safe reload (DOM mock)
 Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.

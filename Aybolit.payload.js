@@ -1,4 +1,4 @@
-/* Aybolit payload 0.1.5 */
+/* Aybolit payload 0.1.6 */
 /* Aybolit v0.1 — deterministic healing policy; no DOM or game calls. */
 (function (root, factory) {
   const api = factory();
@@ -15,10 +15,11 @@
     balance: { id: 1335, name: 'Balance Life',        mp: 123, power: 0,    heal: 0,   time: 3129, ore: 0, group: true },
     bene:    { id: 1271, name: 'Benediction',         mp: 214, power: 0,    heal: 0,   time: 4381, ore: 0, group: true }
   });
-  const DEFAULTS = Object.freeze({ start: 80, finish: 95, emergency: 65, restoreDeficit: 30,
-    groupStart: 80, groupMin: 2, balanceCritical: 30, balanceSafe: 45, beneCritical: 25,
-    potionMp: 60, singleRange: 600, groupRange: 740,
+  const DEFAULTS = Object.freeze({ start: 78, startMax:90, finish: 95, finishMax:100, emergency: 50, emergencyMax:65, restoreDeficit: 30,
+    groupStart: 78, groupStartMax:90, groupMin: 2, balanceCritical: 30, balanceSafe: 45, beneCritical: 25,
+    potionMp: 60, potionMpMax:70, singleRange: 600, groupRange: 740,
     skills: Object.freeze(Object.fromEntries(Object.keys(SKILLS).map(k => [k,true]))), potion: true });
+  const RANGE_KEYS=Object.freeze(['start','finish','emergency','groupStart','potionMp']);
   const finite = Number.isFinite;
   const pct = (hp, max) => max > 0 ? 100 * hp / max : 0;
   const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo,x));
@@ -27,20 +28,35 @@
     for (const k of Object.keys(DEFAULTS)) {
       if (typeof DEFAULTS[k] === 'number' && raw[k] !== '' && raw[k] !== null && finite(Number(raw[k]))) c[k] = Number(raw[k]);
     }
-    c.finish = clamp(c.finish, 1, 100);
-    c.start = clamp(c.start, 1, c.finish);
-    c.emergency = clamp(c.emergency, 1, c.start);
-    c.groupStart = clamp(c.groupStart,1,c.finish);
+    function normalize(k, max=100) {
+      const hi=k+'Max';
+      const a=clamp(Math.round(c[k]),1,max), b=clamp(Math.round(c[hi]),1,max);
+      c[k]=Math.min(a,b);c[hi]=Math.max(a,b);
+    }
+    normalize('finish');
+    normalize('start',c.finish);
+    normalize('groupStart',c.finish);
+    normalize('emergency',c.start);
+    normalize('potionMp');
     c.groupMin = Math.round(clamp(c.groupMin,2,9));
     c.restoreDeficit = clamp(c.restoreDeficit, 30, 99);
     c.balanceCritical = clamp(c.balanceCritical,1,c.start);
     c.balanceSafe = clamp(c.balanceSafe,c.balanceCritical,100);
     c.beneCritical = clamp(c.beneCritical,1,c.start);
-    c.potionMp = clamp(c.potionMp,1,100);
     c.singleRange = clamp(c.singleRange,1,600);
     c.groupRange = clamp(c.groupRange,1,740);
     for (const k of Object.keys(SKILLS)) if (typeof raw.skills?.[k] === 'boolean') c.skills[k] = raw.skills[k];
     if (typeof raw.potion === 'boolean') c.potion = raw.potion;
+    return c;
+  }
+  // Sample inclusive integer boundaries once, then carry them through the whole cycle.
+  function sampleThreshold(settings,k,rng=Math.random) {
+    const lo=settings[k],hi=settings[k+'Max'];
+    return lo===hi?lo:lo+Math.min(hi-lo,Math.max(0,Math.floor(rng()*(hi-lo+1))));
+  }
+  function cycleConfig(settings,rng=Math.random,previous=null,keys=RANGE_KEYS) {
+    const c={...settings,skills:{...settings.skills}};
+    for(const k of RANGE_KEYS)c[k]=!previous||keys.includes(k)?sampleThreshold(settings,k,rng):clamp(previous[k],settings[k],settings[k+'Max']);
     return c;
   }
   function alive(p) { return p && !p.dead && finite(p.hp) && finite(p.maxHp) && p.hp > 0 && p.maxHp > 0; }
@@ -65,6 +81,7 @@
     const single = group.filter(p=>inRange(p,c.singleRange) && !settling.has(p.id));
     const groupReady = groupAll.every(p=>!settling.has(p.id));
     const groupCare = groupAll.filter(p=>need(p) || hpct(p)<=c.groupStart);
+    const massCare = groupAll.filter(p=>hpct(p)<=c.groupStart || (c.groupContinuing===true && need(p)));
     const urgent = p => hpct(p) <= c.emergency;
     const ranked = [...single].sort((a,b)=>hpct(a)-hpct(b) || (b.lossRate||0)-(a.lossRate||0) || Number(b.self)-Number(a.self));
     const candidate = ranked.find(need);
@@ -96,12 +113,12 @@
     const emergency = ranked.find(p=>need(p)&&urgent(p)&&ready('battle',p));
     if (emergency) return action('battle',emergency,'Критически низкое HP');
     // Group Heal requires at least two wounded/ongoing patients, and a useful aggregate gain.
-    if (groupReady && groupCare.length>=c.groupMin && ready('group')) {
-      const total = groupCare.reduce((n,p)=>n+heal('group',p),0);
+    if (groupReady && massCare.length>=c.groupMin && ready('group')) {
+      const total = massCare.reduce((n,p)=>n+heal('group',p),0);
       const singleBest = candidate ? Math.max(heal('major',candidate),heal('battle',candidate)) : SKILLS.major.heal;
       // Compare useful HP per cast time rather than raw skill power.
       if (total > singleBest && total/time('group') >= singleBest/time('major'))
-        return action('group',null,`Массовый хил · ${groupCare.length} раненых`,groupAll);
+        return action('group',null,`Массовый хил · ${massCare.length} раненых`,groupAll);
     }
     for (const p of ranked.filter(need)) {
       const restore = Math.min(deficit(p),p.maxHp*0.30);
@@ -122,7 +139,7 @@
     return c.potion && alive(s?.self) && s.self.maxMp>0 && pct(s.self.mp,s.self.maxMp)<=c.potionMp &&
       s.potions>0 && s.potionCooldown===0;
   }
-  return {ITEMS,SKILLS,DEFAULTS,config,pct,alive,inRange,updateActive,choose,potionNeeded};
+  return {ITEMS,SKILLS,DEFAULTS,RANGE_KEYS,config,sampleThreshold,cycleConfig,pct,alive,inRange,updateActive,choose,potionNeeded};
 });
 ;
 /* Aybolit v0.1 — client adapter and non-overlapping action state machine. */
@@ -247,19 +264,34 @@
   }
   const POLL=50, TARGET_TIMEOUT=1800, START_TIMEOUT=2200, POTION_TIMEOUT=1800, HP_TIMEOUT=450, RETRY_TIMEOUT=1800, SHOT_RETRY=5000;
   class Controller {
-    constructor(adapter,settings=C.DEFAULTS,now=nowDefault) {
-      this.adapter=adapter;this.config=C.config(settings);this.now=now;
+    constructor(adapter,settings=C.DEFAULTS,now=nowDefault,rng=Math.random) {
+      this.adapter=adapter;this.settings=C.config(settings);this.rng=rng;this.config=C.cycleConfig(this.settings,rng);this.now=now;
+      this.cycleHadCare=false;this.groupContinuing=false;
       this.running=false;this.dry=false;this.active=new Set();this.settling=new Map();this.blocked=new Map();this.loss=new Map();
       this.pending=null;this.last=null;this.shotRequests=new Map();this.shotNotice='';this.logs=[];this.status='Остановлен';this.timer=null;this.errors=0;
     }
     log(line) { this.logs.unshift({time:new Date().toLocaleTimeString('ru-RU'),line}); if(this.logs.length>35)this.logs.length=35; }
-    setConfig(settings) { this.config=C.config(settings); }
+    setConfig(settings) {
+      this.settings=C.config(settings);
+      // Changing an unrelated setting must not select new thresholds mid-cycle.
+      this.config=C.cycleConfig(this.settings,this.rng,this.config,[]);
+      this.config.groupContinuing=this.groupContinuing;
+    }
+    nextHealthCycle(){
+      this.config=C.cycleConfig(this.settings,this.rng,this.config,C.RANGE_KEYS.filter(k=>k!=='potionMp'));
+      this.cycleHadCare=false;this.groupContinuing=false;this.config.groupContinuing=false;
+    }
+    refreshActive(s){
+      this.active=C.updateActive(s.group,this.active,this.config);
+      if(this.active.size)this.cycleHadCare=true;
+    }
     start(dry=false,autoTimer=true) {
       if (this.running) return true;
       let s;
       try { s=this.adapter.capture(); } catch(e) { this.status='Ошибка чтения клиента';this.log(String(e));return false; }
       if (!s || !C.alive(s.self)) { this.status='Войди живым персонажем в игру';return false; }
       if (!Object.values(s.skills).some(d=>d.level>0)) { this.status='Лечащие скиллы не найдены';return false; }
+      this.config=C.cycleConfig(this.settings,this.rng);this.cycleHadCare=false;this.groupContinuing=false;
       this.running=true;this.dry=dry;this.game=s.game;this.network=s.network;this.character=s.self.id;this.active=new Set();this.loss.clear();this.blocked.clear();this.settling.clear();this.pending=null;this.errors=0;this.last=s;this.shotRequests.clear();this.shotNotice='';
       this.log(dry?'Симуляция: команды не отправляются':'Лечение включено');
       this.status=dry?'Симуляция':'Активен';
@@ -310,7 +342,7 @@
       if(!C.alive(s.self)){this.stop('Остановлен: бишоп погиб');return;}
       this.updateLoss(s,t);
       for(const [k,until] of this.blocked)if(t>=until)this.blocked.delete(k);
-      this.active=C.updateActive(s.group,this.active,this.config);
+      this.refreshActive(s);
       // A completed gauge can precede the HP packet. Suppress only affected patients;
       // other injured characters are still eligible immediately.
       for(const [id,q] of this.settling){
@@ -318,6 +350,12 @@
         if(C.alive(p) && q.balance && p.hp<q.hp && C.pct(p.hp,p.maxHp)<this.config.finish)this.active.add(id);
         if(!C.alive(p) || t>=q.until || (!q.balance && p.hp>=p.maxHp*this.config.finish/100) || Math.abs(p.hp-q.hp)>=q.minChange)
           this.settling.delete(id);
+      }
+      // Do not reselect thresholds until every active patient is done and the last
+      // heal has settled. Keep the chosen thresholds while waiting for an injured target.
+      if(this.cycleHadCare && !this.active.size && !this.pending && !this.settling.size){
+        this.nextHealthCycle();
+        this.refreshActive(s);
       }
       const choose=()=>C.choose(s,this.active,this.config,new Set(this.blocked.keys()),new Set(this.settling.keys()));
       if(this.dry){
@@ -330,7 +368,7 @@
       this.maintainShots(s,t,s.cast===0&&(!q||q.phase==='target'));
       if(q?.phase==='potion'){
         if(s.potions<q.count || (s.potionReceived!==null && s.potionReceived!==q.received)) {
-          this.pending=null;this.errors=0;this.log('Зелье маны подтверждено');
+          this.pending=null;this.errors=0;this.config.potionMp=C.sampleThreshold(this.settings,'potionMp',this.rng);this.log('Зелье маны подтверждено');
         }else if(t>=q.until)this.fail(q.action,'Зелье: нет подтверждения');
         else {this.status='Ожидаем подтверждение зелья';return;}
       } else if(q?.phase==='target'){
@@ -343,7 +381,7 @@
         }else if(t>=q.until)this.fail(q.action,'Цель не подтвердилась');
         else {this.status='Выбор цели';return;}
       } else if(q?.phase==='start'){
-        if(s.cast>0 && s.castStart!==q.gaugeBefore){q.phase='casting';q.until=t+Math.max(30000,s.cast+5000);q.baseline=this.baseline(s,q.action);this.status=`Каст: ${SKILLS[q.action.key].name}`;return;}
+        if(s.cast>0 && s.castStart!==q.gaugeBefore){if(q.action.key==='group'){this.groupContinuing=true;this.config.groupContinuing=true;}q.phase='casting';q.until=t+Math.max(30000,s.cast+5000);q.baseline=this.baseline(s,q.action);this.status=`Каст: ${SKILLS[q.action.key].name}`;return;}
         const state=s.skills[q.action.key];
         // In a throttled tab a complete short cast may have happened between ticks.
         if(s.cast===0 && state?.cdStart!==null && state?.cdStart!==q.cdBefore){this.finish(s,q,t);}
@@ -397,12 +435,13 @@
       if(!fresh || fresh.game!==this.game || fresh.network!==this.network || fresh.self.id!==this.character || !C.alive(fresh.self))return;
       if(fresh.cast!==0 || !fresh.skills[a.key]?.ready || (a.targetId!==null&&fresh.target!==a.targetId))return;
       for(const p of fresh.group)p.lossRate=this.loss.get(p.id)?.rate??p.lossRate??0;
-      this.active=C.updateActive(fresh.group,this.active,this.config);
+      this.refreshActive(fresh);
       const current=C.choose(fresh,this.active,this.config,new Set(this.blocked.keys()),new Set(this.settling.keys()));
       if(!current || current.key!==a.key || current.targetId!==a.targetId)return;
       s=fresh;a=current;
       this.maintainShots(s,t);
-      for(const id of a.affected){const p=s.group.find(p=>p.id===id);if(C.alive(p)&&C.pct(p.hp,p.maxHp)<this.config.finish&&(this.active.has(id)||C.pct(p.hp,p.maxHp)<this.config.groupStart||a.key==='balance'||a.key==='bene'))this.active.add(id);}
+      for(const id of a.affected){const p=s.group.find(p=>p.id===id);if(C.alive(p)&&C.pct(p.hp,p.maxHp)<this.config.finish&&(this.active.has(id)||C.pct(p.hp,p.maxHp)<=this.config.groupStart||a.key==='balance'||a.key==='bene'))this.active.add(id);}
+      if(this.active.size)this.cycleHadCare=true;
       this.pending={phase:'start',action:a,until:t+START_TIMEOUT,gaugeBefore:s.castStart,cdBefore:s.skills[a.key].cdStart,baseline:this.baseline(s,a)};
       this.adapter.cast(s,a.skillId);
       const target=s.group.find(p=>p.id===a.targetId);
@@ -410,6 +449,7 @@
       this.status=`Запрос: ${SKILLS[a.key].name}`;
     }
     finish(s,q,t){
+      if(q.action.key==='group'){this.groupContinuing=true;this.config.groupContinuing=true;}
       this.pending=null;this.errors=0;
       for(const [id,hp] of q.baseline){
         const p=s.group.find(p=>p.id===id);if(!C.alive(p))continue;
@@ -438,9 +478,11 @@
   let settings;
   try {
     const raw=JSON.parse(localStorage.getItem(KEY)||'{}')||{};
-    if(raw.thresholds014!==true){
-      settings=C.config({...raw,start:80,emergency:65,groupStart:80,groupMin:2});
-      try{localStorage.setItem(KEY,JSON.stringify({...settings,thresholds014:true}));}catch{}
+    if(raw.thresholds016!==true){
+      // Only the five agreed ranges are migrated; all other preferences survive.
+      const ranges=Object.fromEntries(C.RANGE_KEYS.flatMap(k=>[[k,C.DEFAULTS[k]],[k+'Max',C.DEFAULTS[k+'Max']]]));
+      settings=C.config({...raw,...ranges});
+      try{localStorage.setItem(KEY,JSON.stringify({...settings,thresholds014:true,thresholds016:true}));}catch{}
     }else settings=C.config(raw);
   } catch {settings=C.config();}
   const controller=new Client.Controller(new Client.Adapter(),settings);
@@ -460,7 +502,7 @@
     .actions{display:flex;margin:9px 0}.actions button{width:100%}.actions button{border-radius:7px;padding:8px 6px;font-weight:750;border:1px solid #51685b;background:#2c3b32}.actions .start{background:#70d69b;border-color:#70d69b;color:#10271b}.actions .stop{background:#a54141;border-color:#b85757;color:#fff}
     .quiet{color:#9eaea3;font-size:11px}
     details{border-top:1px solid #324339;margin-top:10px;padding-top:8px}summary{cursor:pointer;color:#cce0d1;font-weight:650;user-select:none}.settings{padding-top:7px;display:grid;gap:6px}.setting{display:flex;justify-content:space-between;align-items:center;gap:7px;min-height:25px;font-size:11px}.setting input[type=number]{width:60px;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px;text-align:right}.setting input[type=checkbox]{accent-color:#70d69b;width:15px;height:15px;margin:0}.setting small{color:#9aac9f}.setting .label{flex:1}.reset{font-size:11px;background:#223229;border:1px solid #43584a;border-radius:5px;padding:6px}.foot{font-size:10px;color:#9bad9f;margin-top:8px}.check{display:flex;align-items:center;gap:6px;font-size:11px;color:#b8c9bc}.check input{accent-color:#70d69b;margin:0}.warning{color:#e3ba76}
-    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.5 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
+    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.6 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
     <div class="body" id="body"><div class="status"><span class="dot" id="dot"></span><span id="status">Ожидаем клиент</span></div>
     <div class="actions"><button class="start" id="toggle">Включить</button></div>
     <label class="check"><input type="checkbox" id="dry">Тест без применения скиллов и зелий</label>
@@ -487,13 +529,24 @@
     $('visibility').hidden=!document.hidden||!controller.running;
     $('visibility').textContent=document.hidden?'Фоновая вкладка: браузер может замедлять таймеры.':'';
   }
-  function persist(){try{localStorage.setItem(KEY,JSON.stringify({...settings,thresholds014:true}));}catch{/* preferences are optional */}}
-  const fields=[['start','Major Heal: начало (%)',1,100],['finish','Окончание лечения (%)',1,100],['emergency','Battle Heal: крит. HP (%)',1,100],
-    ['restoreDeficit','Restore Life: дефицит HP (%)',30,99],['groupStart','Group Heal: начало (%)',1,100],['groupMin','Group Heal: мин. раненых',2,9],
-    ['balanceCritical','Balance Life: крит. HP (%)',1,100],['balanceSafe','Balance Life: безопасный HP (%)',1,100],['beneCritical','Benediction: крит. HP (%)',1,100],['potionMp','Зелье при MP ≤ (%)',1,100],
+  function persist(){try{localStorage.setItem(KEY,JSON.stringify({...settings,thresholds014:true,thresholds016:true}));}catch{/* preferences are optional */}}
+  const ranges=[['start','Major Heal: начало (%)'],['finish','Окончание лечения (%)'],['emergency','Battle Heal: крит. HP (%)'],['groupStart','Group Heal: начало (%)'],['potionMp','Зелье при MP ≤ (%)']];
+  const fields=[['restoreDeficit','Restore Life: дефицит HP (%)',30,99],['groupMin','Group Heal: мин. раненых',2,9],
+    ['balanceCritical','Balance Life: крит. HP (%)',1,100],['balanceSafe','Balance Life: безопасный HP (%)',1,100],['beneCritical','Benediction: крит. HP (%)',1,100],
     ['singleRange','Радиус одиночных хилов',1,600],['groupRange','Радиус массовых хилов',1,740]];
   function apply(next){settings=C.config(next);controller.setConfig(settings);persist();syncFields();}
   const controls=[];
+  for(const [k,label] of ranges){
+    const row=el('div','setting');row.append(el('span','label',label));
+    for(const [i,key] of [[0,k],[1,k+'Max']]){
+      if(i)row.append(el('span','quiet','–'));
+      const input=el('input');input.type='number';input.min=1;input.max=100;input.step=1;
+      input.setAttribute('aria-label',label+(i?' максимум':' минимум'));input.style.width='48px';
+      row.append(input);controls.push({k:key,input,kind:'number'});
+      input.addEventListener('change',()=>apply({...settings,[key]:input.value}));
+    }
+    $('settings').append(row);
+  }
   for(const [k,label,min,max] of fields){const row=el('label','setting');row.append(el('span','label',label));const input=el('input');input.type='number';input.min=min;input.max=max;input.step=1;row.append(input);$('settings').append(row);controls.push({k,input,kind:'number'});input.addEventListener('change',()=>apply({...settings,[k]:input.value}));}
   for(const [k,d] of Object.entries(C.SKILLS)){const row=el('label','setting');row.append(el('span','label',d.name));const input=el('input');input.type='checkbox';row.append(input);$('settings').append(row);controls.push({k,input,kind:'skill'});input.addEventListener('change',()=>apply({...settings,skills:{...settings.skills,[k]:input.checked}}));}
   const potionRow=el('label','setting');potionRow.append(el('span','label','Автоматическое зелье маны'));const potion=el('input');potion.type='checkbox';potionRow.append(potion);$('settings').append(potionRow);controls.push({k:'potion',input:potion,kind:'flag'});potion.addEventListener('change',()=>apply({...settings,potion:potion.checked}));
