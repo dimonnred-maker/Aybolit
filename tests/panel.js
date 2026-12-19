@@ -1,0 +1,85 @@
+/* Lightweight DOM mock: executes the actual panel, verifies its controls and persistence. */
+'use strict';
+const assert=require('node:assert/strict');
+const vm=require('node:vm');
+const fs=require('node:fs');
+const path=require('node:path');
+const Core=require('../core.js');
+const {shotStatus}=require('../client.js');
+class Element {
+  constructor(tag='div'){
+    this.tagName=tag.toUpperCase();this.children=[];this.handlers={};this.style={};
+    this.classList={toggle(){}};this.hidden=false;this.checked=false;this.value='';this.textContent='';this.attrs={};
+  }
+  append(...nodes){this.children.push(...nodes);}
+  appendChild(node){this.append(node);return node;}
+  setAttribute(k,v){this.attrs[k]=v;}
+  addEventListener(k,fn){(this.handlers[k]??=[]).push(fn);}
+  fire(k){for(const fn of this.handlers[k]??[])fn({target:this});}
+  attachShadow(){return this.shadowRoot=new Shadow();}
+  remove(){}
+  getBoundingClientRect(){return {top:0,left:0,right:300,bottom:200};}
+}
+class Shadow extends Element {
+  constructor(){super();this.byId=new Map();}
+  set innerHTML(html){
+    this.html=html;
+    for(const match of html.matchAll(/<([a-z][a-z0-9]*)\b([^>]*\bid="([^"]+)"[^>]*)>/gi)){
+      const [,tag,attrs,id]=match;const el=new Element(tag);
+      el.hidden=/\bhidden\b/.test(attrs);el.open=/\bopen\b/.test(attrs);
+      this.byId.set(id,el);
+    }
+  }
+  getElementById(id){return this.byId.get(id)??null;}
+  querySelector(){return new Element('header');}
+}
+const memory=new Map();
+const body=new Element('body');
+let last;
+body.appendChild=node=>{last=node;return node;};
+const document={body,hidden:false,createElement:tag=>new Element(tag)};
+class Controller{
+  constructor(a,config){this.config=config;this.running=false;this.dry=false;this.status='Остановлен';this.shotRequests=new Map();}
+  peek(){return {self:{hp:3000,maxHp:3000,dead:false,id:1},shots:{state:'active'}};}
+  setConfig(config){this.config=config;}
+  start(dry){this.running=true;this.dry=dry;this.status='Активен';}
+  stop(){this.running=false;this.status='Остановлен';}
+}
+const context={document,localStorage:{getItem:k=>memory.get(k)??null,setItem:(k,v)=>memory.set(k,v)},
+  __BishopHelperCore:Core,__BishopHelperClient:{Adapter:class{},Controller,shotStatus},
+  addEventListener(){},removeEventListener(){},ResizeObserver:class{observe(){}disconnect(){}},
+  setInterval:()=>1,clearInterval(){},innerWidth:1000,innerHeight:1000};
+context.window=context;
+const source=fs.readFileSync(path.join(__dirname,'../panel.js'),'utf8');
+const sandbox=vm.createContext(context);
+const mount=()=>{vm.runInContext(source,sandbox);return last.shadowRoot;};
+const getSetting=(shadow,label)=>{
+  const row=shadow.getElementById('settings').children.find(e=>e.children[0]?.textContent===label);
+  assert(row,'Missing setting: '+label);return row.children[1];
+};
+let shadow=mount();
+assert.equal(shadow.getElementById('reference').open,false);
+assert.equal(shadow.getElementById('healingSettings').open,false);
+assert.equal(shadow.getElementById('skills').children.length,6);
+assert.match(shadow.html,/Превосходное зелье маны<\/li><li>Spirit Ore<\/li><li>Blessed Spiritshot/);
+assert.match(shadow.html,/Мин. уровень: 40/);
+for(const id of ['party','numMembers','mpbar','mp','log','pot','ore','shots','shotStatus','potioncd'])assert.equal(shadow.getElementById(id),null);
+assert.doesNotMatch(shadow.html,/1 Ore|4 Ore|Журнал действий/);
+const finish=getSetting(shadow,'Окончание лечения (%)');
+finish.value='94';finish.fire('change');
+const skill=getSetting(shadow,'Major Heal');skill.checked=false;skill.fire('change');
+assert.equal(JSON.parse(memory.get('bishop-helper-v01-settings')).finish,94);
+assert.equal(JSON.parse(memory.get('bishop-helper-v01-settings')).skills.major,false);
+shadow.getElementById('toggle').fire('click');
+assert.equal(sandbox.__BishopHelperPanel.controller.running,true);
+shadow.getElementById('fold').fire('click');
+assert.equal(shadow.getElementById('window').hidden,true);
+assert.equal(sandbox.__BishopHelperPanel.controller.running,true);
+shadow=mount();
+assert.equal(shadow.getElementById('reference').open,false);
+assert.equal(shadow.getElementById('healingSettings').open,false);
+assert.equal(getSetting(shadow,'Окончание лечения (%)').value,94);
+assert.equal(getSetting(shadow,'Major Heal').checked,false);
+assert.equal(sandbox.__BishopHelperPanel.controller.running,false);
+assert.equal(shadow.getElementById('toggle').textContent,'Включить');
+console.log('PASS compact panel, static reference, collapsed sections, controls, saved settings and safe reload (DOM mock)');

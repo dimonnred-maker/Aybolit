@@ -35,3 +35,4 @@ PASS Current cast defers enabling auto-shot, then new weapon grade selects new I
 
 34 checks passed
 Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.
+PASS compact panel, static reference, collapsed sections, controls, saved settings and safe reload (DOM mock)

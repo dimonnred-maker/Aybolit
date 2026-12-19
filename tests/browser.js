@@ -25,8 +25,19 @@ const fs=require('node:fs');const os=require('node:os');const path=require('node
  const panel=page.locator('#bishop-helper-v01');await panel.waitFor({timeout:15000});
  await panel.getByRole('button',{name:'Включить'}).waitFor();
  await page.waitForTimeout(300);
- assert.equal(await panel.locator('#numMembers').textContent(),'· 2');
- assert.match(await panel.locator('#party').textContent(),/Танк Test/);
+ assert.equal(await panel.locator('#party').count(),0);
+ assert.equal(await panel.locator('#numMembers').count(),0);
+ assert.equal(await panel.locator('#log').count(),0);
+ assert.equal(await panel.locator('#mpbar').count(),0);
+ assert.equal(await panel.locator('#reference').evaluate(el=>el.open),false);
+ assert.equal(await panel.locator('#healingSettings').evaluate(el=>el.open),false);
+ await panel.getByText('Справочная информация',{exact:true}).click();
+ assert.equal(await panel.locator('#skills li').count(),6);
+ assert.match(await panel.locator('#reference').textContent(),/Превосходное зелье маны/);
+ assert.match(await panel.locator('#reference').textContent(),/Blessed Spiritshot/);
+ assert.match(await panel.locator('#reference').textContent(),/Мин. уровень: 40/);
+ assert.doesNotMatch(await panel.locator('#reference').textContent(),/1 Ore|4 Ore|Откат|Готов/);
+ await panel.getByText('Справочная информация',{exact:true}).click();
  await panel.locator('#dry').check();await panel.getByRole('button',{name:'Включить'}).click();await page.waitForTimeout(300);
  assert.match(await panel.locator('#status').textContent(),/Симуляция/);assert.deepEqual(await page.evaluate(()=>window.mockCalls),[]);
  await panel.getByRole('button',{name:'Выключить'}).click();await panel.locator('#dry').uncheck();
@@ -42,7 +53,7 @@ const fs=require('node:fs');const os=require('node:os');const path=require('node
  await panel.getByText('Настройки лечения',{exact:true}).click();
  await panel.locator('#fold').click();assert(!(await panel.locator('#window').isVisible()));assert(await panel.locator('#mini').isVisible());await panel.locator('#mini').click();assert(await panel.locator('#window').isVisible());
  if(process.env.BISHOP_SCREENSHOT)await page.screenshot({path:process.env.BISHOP_SCREENSHOT});
- await page.reload();await panel.waitFor();assert.equal(await panel.locator('#toggle').textContent(),'Включить');
+ await page.reload();await panel.waitFor();assert.equal(await panel.locator('#toggle').textContent(),'Включить');assert.equal(await panel.locator('#reference').evaluate(el=>el.open),false);assert.equal(await panel.locator('#healingSettings').evaluate(el=>el.open),false);
  assert.deepEqual(errors,[]);console.log('PASS Chromium extension loaded; UI, dry run, healing loop, settings persistence, collapse and safe reload verified on synthetic page.');
  }finally{await ctx.close();fs.rmSync(profile,{recursive:true,force:true});}
 })().catch(e=>{console.error(e);process.exitCode=1;});
