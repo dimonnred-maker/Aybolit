@@ -16,7 +16,27 @@
       ],
       "run_at": "document_idle",
       "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://l2w.io/*",
+        "https://*.l2w.io/*"
+      ],
+      "js": [
+        "update-ui.js"
+      ],
+      "run_at": "document_idle"
     }
   ],
-  "minimum_chrome_version": "111"
+  "minimum_chrome_version": "111",
+  "permissions": [
+    "alarms",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://raw.githubusercontent.com/*"
+  ],
+  "background": {
+    "service_worker": "updater.js"
+  }
 }

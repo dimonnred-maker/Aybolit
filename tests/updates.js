@@ -1,0 +1,31 @@
+'use strict';
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const {newer,checkUpdate,versionParts}=require('../updater.js');
+const root=path.join(__dirname,'..');
+const manifest=require('../manifest.json');
+const read=f=>fs.readFileSync(path.join(root,f),'utf8');
+(async()=>{
+  assert.equal(newer('0.1.10','0.1.9'),true);
+  assert.equal(newer('0.1.0','0.1'),false);
+  assert.equal(newer('0.0.9','0.1.0'),false);
+  assert.equal(versionParts('99999.0'),null);
+  assert.throws(()=>newer('abc','1.0'));
+  const mock=m=>async(url,options)=>{
+    assert.equal(url,'https://raw.githubusercontent.com/dimonnred-maker/Aybolit/main/manifest.json');
+    assert.equal(options.credentials,'omit');
+    return {ok:true,json:async()=>m};
+  };
+  assert.equal((await checkUpdate('0.1.0',mock({name:'Aybolit',version:'0.2.0'}))).available,true);
+  assert.equal((await checkUpdate('0.1.0',mock({name:'Aybolit',version:'0.1.0'}))).available,false);
+  await assert.rejects(checkUpdate('0.1.0',mock({name:'Other',version:'0.2.0'})));
+  await assert.rejects(checkUpdate('0.1.0',async()=>({ok:false,status:404})));
+  const user=read('Aybolit.user.js');
+  assert.match(user,new RegExp('^// @version +'+manifest.version.replaceAll('.','\\.')+'$', 'm'));
+  const url='https://raw.githubusercontent.com/dimonnred-maker/Aybolit/main/Aybolit.user.js';
+  for(const field of ['updateURL','downloadURL'])assert(user.split('\n').some(line=>line.startsWith('// @'+field+' ')&&line.trimEnd().endsWith(url)));
+  const code=user.split('// ==/UserScript==\n\n')[1];
+  assert.equal(code,['core.js','client.js','panel.js'].map(f=>read(f).trimEnd()).join('\n;\n')+'\n');
+  console.log('Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.');
+})().catch(e=>{console.error(e);process.exitCode=1;});

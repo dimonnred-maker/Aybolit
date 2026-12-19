@@ -26,3 +26,4 @@ PASS Client change stops automation safely
 PASS Client adapter reads live maps, real IDs, cooldown and item data
 
 26 checks passed
+Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.
