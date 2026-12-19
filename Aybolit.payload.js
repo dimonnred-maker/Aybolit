@@ -1,4 +1,4 @@
-/* Aybolit payload 0.1.8 */
+/* Aybolit payload 0.1.9 */
 /* Aybolit v0.1 — deterministic healing policy; no DOM or game calls. */
 (function (root, factory) {
   const api = factory();
@@ -22,7 +22,7 @@
   const DEFAULTS = Object.freeze({ start: 78, startMax:90, finish: 95, finishMax:100, emergency: 50, emergencyMax:65, restoreDeficit: 30, restoreDeficitMax:40,
     groupStart: 78, groupStartMax:90, groupMin: 2, balanceCritical: 30, balanceSafe: 45, beneCritical: 25,
     potionMp: 60, potionMpMax:70, singleRange: 600, groupRange: 740,
-    skills: Object.freeze(Object.fromEntries(Object.keys(SKILLS).map(k => [k,true]))), potion: true, followLeader: false, attackAlert: false });
+    skills: Object.freeze(Object.fromEntries(Object.keys(SKILLS).map(k => [k,true]))), potion: true, followLeader: false, attackAlert: false, oathReturn: false });
   const RANGE_KEYS=Object.freeze(['start','finish','emergency','groupStart','potionMp','restoreDeficit']);
   const finite = Number.isFinite;
   const pct = (hp, max) => max > 0 ? 100 * hp / max : 0;
@@ -52,7 +52,7 @@
     c.singleRange = clamp(c.singleRange,1,600);
     c.groupRange = clamp(c.groupRange,1,740);
     for (const k of Object.keys(SKILLS)) if (typeof raw.skills?.[k] === 'boolean') c.skills[k] = raw.skills[k];
-    for(const k of ['potion','followLeader','attackAlert'])if(typeof raw[k]==='boolean')c[k]=raw[k];
+    for(const k of ['potion','followLeader','attackAlert','oathReturn'])if(typeof raw[k]==='boolean')c[k]=raw[k];
     return c;
   }
   // Sample inclusive integer boundaries once, then carry them through the whole cycle.
@@ -297,6 +297,7 @@
     if (!a || !b || ![a.x,a.y,a.z,b.x,b.y,b.z].every(finite)) return null;
     return Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
   }
+  const OATH_ID=49807, OATH_DELAY=5000, OATH_STOP_WAIT=1800;
   const ATTACK_MESSAGE='=====МЕНЯ БЬЮТ=====';
   const ALERT_INTERVAL=10000, ALERT_MAX_AGE=1000, FOLLOW_STOP_TIMEOUT=30000;
   function inParty(n,id){
@@ -377,9 +378,15 @@
         skills[k]={level,ready:cooldown===0,cooldown,mp:finite(info?.mpConsume)&&info.mpConsume>=0?info.mpConsume:d.mp,
           heal:estimatedHeal,time,cdStart:cd?.startedAt??null};
       }
+      const oathLevel=u.knownSkills.get(OATH_ID), oathLearned=n.items.skills.get(OATH_ID);
+      const oathCd=u.skillCoolTimes.get(`${OATH_ID}:${oathLevel}`);
+      const oathInfo=strings?.skillInfos?.[`${OATH_ID}:${oathLevel}`];
+      const oath={known:!!oathLevel&&!!oathLearned&&!oathLearned.isPassive,
+        ready:!oathCd||finite(oathCd.endsAt)&&oathCd.endsAt<=gameNow,
+        inCombat:me.isInCombat!==false,mp:finite(oathInfo?.mpConsume)?oathInfo.mpConsume:0};
       const inv=n.items.inventory, pot=[...inv.values()].find(i=>i.itemId===ITEMS.mana && i.count>0);
       const pc=n.items.sharedItemReuse.get(ITEMS.mana);
-      return {game:g,network:n, self:group[0],group,skills,inParty:inParty(n,me.objectId),follow:followState(n,me),cast,castStart:gauge?.startedAt??null,target:n.getTargetId(),
+      return {game:g,network:n, self:group[0],group,skills,oath,inParty:inParty(n,me.objectId),follow:followState(n,me),cast,castStart:gauge?.startedAt??null,target:n.getTargetId(),
         castSpd:me.castSpd, shots:blessedShotState(n,strings), ore:itemCount(inv,ITEMS.ore), potions:itemCount(inv,ITEMS.mana), holyWater:itemCount(inv,ITEMS.holyWater),
         potionObjectId:pot?.objectId??null,potionCooldown:itemCooldown(n.items.sharedItemReuse,ITEMS.mana,this.now()),potionReceived:pc?.receivedAt??null};
     }
@@ -410,6 +417,35 @@
       // A zero-distance move and Cancel Target do NOT stop server-side Follow.
       g.moveBackwardToLocation({...from,x:from.x+30},from);
       return true;
+    }
+    observeOath(n,notify) {
+      const combat=n?.combat;
+      if(typeof combat?.startServerSkill!=='function'||typeof combat.stopSkill!=='function')return null;
+      const clean=[];
+      const emit=(type,id,skill,duration,stamp)=>{
+        const me=n.actors?.userInfo;
+        if(!n.actors?.inWorld||!me||me.curHp<=0||me.isDead||me.isAlikeDead||
+           id===me.objectId||id!==n.community?.partyLeaderId||!n.community?.partyMembers?.has(id))return;
+        if(type==='start'&&skill!==OATH_ID)return;
+        notify({type,id,skill,duration,stamp,generation:n.actors.teleportGeneration??null});
+      };
+      try{
+        for(const [key,extract] of [
+          ['startServerSkill',a=>emit('start',a[0]?.objectId,a[2],a[4],a[7])],
+          ['stopSkill',a=>emit('stop',a[0])]
+        ]){
+          const original=combat[key], own=Object.getOwnPropertyDescriptor(combat,key);
+          const wrapper=function(...args){
+            const result=original.apply(this,args);
+            try{extract(args);}catch{/* Optional observer cannot affect game. */}
+            return result;
+          };
+          combat[key]=wrapper;
+          if(combat[key]!==wrapper)throw Error('hook unavailable');
+          clean.push(()=>{if(combat[key]===wrapper){if(own)Object.defineProperty(combat,key,own);else delete combat[key];}});
+        }
+      }catch{for(const undo of clean.reverse())try{undo();}catch{}return null;}
+      return ()=>{for(const undo of clean.reverse())try{undo();}catch{}};
     }
     observeHits(n,notify) {
       const combat=n?.combat, original=combat?.readAttackHit;
@@ -456,6 +492,7 @@
       this.effects=new C.Effects();this.prayerDue=0;
       this.running=false;this.dry=false;this.active=new Set();this.settling=new Map();this.blocked=new Map();this.loss=new Map();
       this.followRun=null;this.followStop=null;this.followStopTimer=null;this.autoTimer=true;
+      this.oathCleanup=null;this.oathToken=null;this.oathQueue=null;this.oathCast=null;this.oathSeen=null;
       this.hitCleanup=null;this.hitToken=null;this.hitPending=null;this.lastHit=-Infinity;this.lastAlert=-Infinity;
       this.pending=null;this.last=null;this.shotRequests=new Map();this.shotNotice='';this.logs=[];this.status='Остановлен';this.timer=null;this.errors=0;
     }
@@ -471,6 +508,7 @@
         else this.requestFollowStop();
       }
       if(old.attackAlert!==this.settings.attackAlert)this.syncHitHook();
+      if(old.oathReturn!==this.settings.oathReturn)this.syncOathHook();
     }
     nextHealthCycle(){
       this.config=C.cycleConfig(this.settings,this.rng,this.config,C.RANGE_KEYS.filter(k=>k!=='potionMp'));
@@ -493,17 +531,88 @@
       this.effects=new C.Effects();this.prayerDue=0;this.running=true;this.dry=dry;this.game=s.game;this.network=s.network;this.character=s.self.id;this.active=new Set();this.loss.clear();this.blocked.clear();this.settling.clear();this.pending=null;this.errors=0;this.last=s;this.shotRequests.clear();this.shotNotice='';
       this.log(dry?'Симуляция: команды не отправляются':'Лечение включено');
       this.status=dry?'Симуляция':'Активен';
-      this.syncHitHook();
+      this.syncHitHook();this.syncOathHook();
       if(autoTimer)this.timer=setInterval(()=>this.tick(),POLL);
       return true;
     }
     stop(reason='Остановлен') {
       const wasRunning=this.running;
       clearInterval(this.timer);this.timer=null;this.running=false;
-      this.detachHitHook();
+      this.detachHitHook();this.detachOathHook();this.oathCast=null;
       if(wasRunning&&!this.dry)this.requestFollowStop();
       this.pending=null;this.settling.clear();this.active.clear();this.blocked.clear();this.status=reason;this.log(reason);
       if(this.followStop&&this.autoTimer&&!this.followStopTimer)this.followStopTimer=setInterval(()=>this.drainFollowStop(),POLL);
+    }
+    detachOathHook(){
+      this.oathToken=null;this.oathQueue=null;this.oathSeen=null;
+      try{this.oathCleanup?.();}catch{}
+      this.oathCleanup=null;
+    }
+    syncOathHook(){
+      this.detachOathHook();
+      if(!this.running||this.dry||!this.settings.oathReturn||typeof this.adapter.observeOath!=='function')return;
+      const token={};this.oathToken=token;
+      try{
+        this.oathCleanup=this.adapter.observeOath(this.network,e=>{
+          if(this.oathToken!==token||!this.running||this.dry||!this.settings.oathReturn)return;
+          const t=this.now();
+          if(e.type==='stop'){
+            if(this.oathQueue?.id===e.id)this.oathQueue=null;
+            return;
+          }
+          if(e.type!=='start'||e.skill!==OATH_ID||e.id===this.character||this.oathCast)return;
+          if(this.oathSeen?.id===e.id&&this.oathSeen.generation===e.generation&&
+             (e.stamp!=null?this.oathSeen.stamp===e.stamp:t-this.oathSeen.at<OATH_DELAY))return;
+          if(!finite(e.duration)||e.duration*1000<=OATH_DELAY)return;
+          this.oathSeen={id:e.id,generation:e.generation,stamp:e.stamp,at:t};
+          this.oathQueue={id:e.id,generation:e.generation,due:t+OATH_DELAY,until:t+e.duration*1000,phase:'waiting'};
+        });
+      }catch{this.oathCleanup=null;}
+      if(!this.oathCleanup){this.oathToken=null;this.log('Обет: наблюдение недоступно');}
+    }
+    oathDue(s,t){
+      const q=this.oathQueue,f=s.follow;
+      if(!q)return false;
+      if(!this.settings.oathReturn||!s.inParty||!f||f.teleporting||f.generation!==q.generation||
+         f.leaderId!==q.id||!f.leaderAvailable||t>=q.until){this.oathQueue=null;return false;}
+      return t>=q.due;
+    }
+    processOath(s,t){
+      if(!this.oathDue(s,t))return false;
+      const q=this.oathQueue,f=s.follow;
+      const skip=reason=>{this.oathQueue=null;this.log('Обет: '+reason);return false;};
+      if(!s.oath?.known||!s.oath.ready||s.oath.inCombat||s.self.mp<s.oath.mp||s.self.magicBlocked||
+         this.effects.for(s.self).some(e=>['silence','doom','fear','paralysis'].includes(e.category)))return skip('умение недоступно');
+      if(!f.positionValid)return skip('позиция недоступна');
+      if(q.phase==='stopping'){
+        if(t>=q.stopUntil)return skip('Follow не остановлен');
+        if(f.locomotion||f.desiredActor||t<q.stopAfter){this.status='Обет: ждём остановку Follow';return true;}
+      }else if(f.followingLeader||this.followRun?.owned&&this.followRun.id===q.id||this.followStop?.id===q.id){
+        if(f.desiredActor&&!f.followingLeader||!f.desiredActor&&f.locomotion)return skip('ручное движение');
+        if(!this.adapter.cancelFollow?.(s,q.id))return skip('не удалось остановить Follow');
+        this.clearFollowStop();
+        if(this.followRun){this.followRun.owned=false;this.followRun.suspended=true;}
+        q.phase='stopping';q.stopUntil=t+OATH_STOP_WAIT;q.stopAfter=t+250;
+        this.status='Обет: останавливаем Follow';return true;
+      }else if(f.locomotion||f.desiredActor)return skip('персонаж движется');
+      // Consume before sending; neither rejection nor a later leader STOP retries.
+      this.oathQueue=null;
+      if(this.followRun){this.followRun.owned=false;this.followRun.suspended=true;}
+      this.clearFollowStop();
+      this.oathCast={phase:'start',generation:f.generation,gaugeBefore:s.castStart,until:t+START_TIMEOUT};
+      this.adapter.cast(s,OATH_ID);this.status='Обет: запрос каста';this.log(this.status);return true;
+    }
+    handleOathCast(s,t){
+      const q=this.oathCast;if(!q)return false;
+      if(s.follow?.teleporting||s.follow?.generation!==q.generation){this.oathCast=null;this.status='Обет: загрузка';return true;}
+      if(q.phase==='start'){
+        if(s.cast>0&&s.castStart!==q.gaugeBefore){q.phase='casting';q.until=t+Math.max(30000,s.cast+5000);}
+        else if(t>=q.until){this.oathCast=null;this.log('Обет: каст не подтверждён');return false;}
+      }else if(q.phase==='casting'){
+        if(s.cast===0){q.phase='settle';q.until=t+500;}
+        else if(t>=q.until){this.stop('Остановлен: индикатор обета завис');return true;}
+      }else if(t>=q.until){this.oathCast=null;return false;}
+      this.status='Обет: каст';return true;
     }
     detachHitHook(){
       this.hitToken=null;
@@ -554,7 +663,7 @@
       if(!s||s.game!==q.game||s.network!==q.network||s.self.id!==q.character||!C.alive(s.self)||!s.follow||
          s.follow.teleporting||s.follow.generation!==q.generation){this.clearFollowStop();return;}
       if(t>=q.until){this.clearFollowStop();this.log('Follow: остановка не подтверждена; остановись вручную');return;}
-      if(s.cast>0||t<q.notBefore||this.running&&this.pending)return;
+      if(s.cast>0||t<q.notBefore||this.running&&(this.pending||this.oathCast))return;
       this.clearFollowStop();
       try{
         if(this.adapter.cancelFollow?.(s,q.id)){this.log('Follow: остановка');return true;}
@@ -624,7 +733,7 @@
         const id=this.adapter.identity?.();
         if(id && id.game===this.game && id.network===this.network && id.character===this.character){
           // Same character is temporarily unavailable (e.g. loading a new zone).
-          this.pending=null;this.settling.clear();this.loss.clear();this.hitPending=null;
+          this.pending=null;this.settling.clear();this.loss.clear();this.hitPending=null;this.oathQueue=null;this.oathCast=null;
           if(this.followRun){this.followRun.suspended=true;this.followRun.owned=false;}
           this.clearFollowStop();this.status='Ожидаем загрузку клиента';
           return;
@@ -657,10 +766,13 @@
           C.potionNeeded(s,this.config)?'Симуляция: зелье маны':'Симуляция: ожидание';return;
       }
       this.flushHit(s,t);this.observeFollow(s);
+      if(this.handleOathCast(s,t))return;
+      const oathDue=this.oathDue(s,t);
+      if(oathDue&&this.pending?.phase==='target')this.pending=null;
       const q=this.pending;
       // Prime on startup/idle, even while the party is healthy. During an acknowledged
       // cast do not send unrelated commands. Auto shots never block a heal.
-      this.maintainShots(s,t,s.cast===0&&(!q||q.phase==='target'));
+      this.maintainShots(s,t,!oathDue&&s.cast===0&&(!q||q.phase==='target'));
       if(q?.phase==='potion'){
         if(s.potions<q.count || (s.potionReceived!==null && s.potionReceived!==q.received)) {
           this.pending=null;this.errors=0;this.config.potionMp=C.sampleThreshold(this.settings,'potionMp',this.rng);this.log('Зелье маны подтверждено');
@@ -691,6 +803,7 @@
       }
       if(!this.running)return;
       if(s.cast>0){this.status='Идёт текущий каст';return;}
+      if(this.processOath(s,t))return;
       // An explicit stop takes effect at the first cast-safe boundary.
       if(this.followStop&&this.drainFollowStop(s))return;
       const a=choose();
@@ -805,7 +918,7 @@
     .actions{display:flex;margin:9px 0}.actions button{width:100%}.actions button{border-radius:7px;padding:8px 6px;font-weight:750;border:1px solid #51685b;background:#2c3b32}.actions .start{background:#70d69b;border-color:#70d69b;color:#10271b}.actions .stop{background:#a54141;border-color:#b85757;color:#fff}
     .quiet{color:#9eaea3;font-size:11px}
     details{border-top:1px solid #324339;margin-top:10px;padding-top:8px}summary{cursor:pointer;color:#cce0d1;font-weight:650;user-select:none}.settings{padding-top:7px;display:grid;gap:6px}.setting{display:flex;justify-content:space-between;align-items:center;gap:7px;min-height:25px;font-size:11px}.setting input[type=number]{width:60px;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px;text-align:right}.setting input[type=checkbox]{accent-color:#70d69b;width:15px;height:15px;margin:0}.setting small{color:#9aac9f}.setting .label{flex:1}.reset{font-size:11px;background:#223229;border:1px solid #43584a;border-radius:5px;padding:6px}.foot{font-size:10px;color:#9bad9f;margin-top:8px}.check{display:flex;align-items:center;gap:6px;font-size:11px;color:#b8c9bc}.check input{accent-color:#70d69b;margin:0}.warning{color:#e3ba76}
-    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.8 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
+    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.9 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
     <div class="body" id="body"><div class="status"><span class="dot" id="dot"></span><span id="status">Ожидаем клиент</span></div>
     <div class="actions"><button class="start" id="toggle">Включить</button></div>
     <label class="check"><input type="checkbox" id="dry">Тест без игровых команд</label>
@@ -853,7 +966,7 @@
   for(const [k,label,min,max] of fields){const row=el('label','setting');row.append(el('span','label',label));const input=el('input');input.type='number';input.min=min;input.max=max;input.step=1;row.append(input);$('settings').append(row);controls.push({k,input,kind:'number'});input.addEventListener('change',()=>apply({...settings,[k]:input.value}));}
   for(const [k,d] of Object.entries(C.SKILLS)){const row=el('label','setting');row.append(el('span','label',d.name));const input=el('input');input.type='checkbox';row.append(input);$('settings').append(row);controls.push({k,input,kind:'skill'});input.addEventListener('change',()=>apply({...settings,skills:{...settings.skills,[k]:input.checked}}));}
   const potionRow=el('label','setting');potionRow.append(el('span','label','Автоматическое зелье маны'));const potion=el('input');potion.type='checkbox';potionRow.append(potion);$('settings').append(potionRow);controls.push({k:'potion',input:potion,kind:'flag'});potion.addEventListener('change',()=>apply({...settings,potion:potion.checked}));
-  for(const [k,label] of [['followLeader','Следовать за лидером группы'],['attackAlert','Сообщать об атаке на бишопа']]){
+  for(const [k,label] of [['followLeader','Следовать за лидером группы'],['attackAlert','Сообщать об атаке на бишопа'],['oathReturn','Возвращаться к месту обета вслед за лидером']]){
     const row=el('label','setting');row.append(el('span','label',label));const input=el('input');input.type='checkbox';row.append(input);
     $('settings').append(row);controls.push({k,input,kind:'flag'});input.addEventListener('change',()=>apply({...settings,[k]:input.checked}));
   }

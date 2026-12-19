@@ -21,7 +21,7 @@
   const DEFAULTS = Object.freeze({ start: 78, startMax:90, finish: 95, finishMax:100, emergency: 50, emergencyMax:65, restoreDeficit: 30, restoreDeficitMax:40,
     groupStart: 78, groupStartMax:90, groupMin: 2, balanceCritical: 30, balanceSafe: 45, beneCritical: 25,
     potionMp: 60, potionMpMax:70, singleRange: 600, groupRange: 740,
-    skills: Object.freeze(Object.fromEntries(Object.keys(SKILLS).map(k => [k,true]))), potion: true, followLeader: false, attackAlert: false });
+    skills: Object.freeze(Object.fromEntries(Object.keys(SKILLS).map(k => [k,true]))), potion: true, followLeader: false, attackAlert: false, oathReturn: false });
   const RANGE_KEYS=Object.freeze(['start','finish','emergency','groupStart','potionMp','restoreDeficit']);
   const finite = Number.isFinite;
   const pct = (hp, max) => max > 0 ? 100 * hp / max : 0;
@@ -51,7 +51,7 @@
     c.singleRange = clamp(c.singleRange,1,600);
     c.groupRange = clamp(c.groupRange,1,740);
     for (const k of Object.keys(SKILLS)) if (typeof raw.skills?.[k] === 'boolean') c.skills[k] = raw.skills[k];
-    for(const k of ['potion','followLeader','attackAlert'])if(typeof raw[k]==='boolean')c[k]=raw[k];
+    for(const k of ['potion','followLeader','attackAlert','oathReturn'])if(typeof raw[k]==='boolean')c[k]=raw[k];
     return c;
   }
   // Sample inclusive integer boundaries once, then carry them through the whole cycle.

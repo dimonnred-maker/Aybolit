@@ -494,4 +494,86 @@ test('Real hit hook: original this/result/error preserved, misses, zero, solo an
  n.community.partyMembers.clear();combat.readAttackHit(valid);assert.throws(()=>combat.readAttackHit('error'),/native/);
  assert.equal(called,6);assert.deepEqual(seen,[1]);restore();assert.equal(Object.hasOwn(combat,'readAttackHit'),false);assert.equal(combat.readAttackHit,proto.readAttackHit);
 });
+const oathEvent=(extra={})=>({type:'start',id:2,skill:49807,duration:20,stamp:42,generation:1,...extra});
+function oathFake(extra={},settings={}){
+ const f=supportFake(followSnapshot({oath:{known:true,ready:true,inCombat:false,mp:0},...extra}),{oathReturn:true,...settings});
+ let cb;
+ f.a.observeOath=(_,fn)=>{cb=fn;return ()=>{cb=null;};};
+ f.event=e=>cb?.(e??oathEvent());
+ return f;
+}
+test('Oath opt-in defaults off, strictly boolean and preserves settings',()=>{
+ assert.equal(C.config().oathReturn,false);
+ assert.equal(C.config({oathReturn:'true'}).oathReturn,false);
+ assert.equal(C.config({oathReturn:true,start:81,followLeader:true}).oathReturn,true);
+ assert.equal(C.config({oathReturn:true,start:81}).start,81);
+});
+test('Oath triggers once at 5000ms, duplicate start does not restart timer or request again',()=>{
+ const f=oathFake();f.ctrl.start(false,false);f.event();f.step(4999);assert.deepEqual(f.calls,[]);
+ f.event();f.step(1);assert.deepEqual(f.calls,[['cast',49807]]);
+ f.event();f.step(2201);f.event();f.step(5000);assert.equal(f.calls.length,1);
+});
+test('Oath early STOP cancels, new distinct start can trigger',()=>{
+ const f=oathFake();f.ctrl.start(false,false);f.event();f.step(4999);f.event({type:'stop',id:2});
+ f.step(5000);assert.deepEqual(f.calls,[]);f.event(oathEvent({stamp:43}));f.step(5000);assert.deepEqual(f.calls,[['cast',49807]]);
+});
+test('Oath waits for current heal and does not issue another heal at due time',()=>{
+ const f=oathFake();f.s.group[1].hp=3500;f.ctrl.start(false,false);f.step();assert.deepEqual(f.calls,[['cast',1401]]);
+ f.s.cast=8000;f.s.castStart=100;f.event();f.step(5000);assert.equal(f.calls.length,1);
+ f.s.cast=0;f.step(3000);assert.deepEqual(f.calls,[['cast',1401],['cast',49807]]);
+});
+test('Oath cancels Follow once, waits for actual stop and blocks all new casts until finish',()=>{
+ const f=oathFake({}, {followLeader:true});f.ctrl.start(false,false);f.step();
+ f.s.follow.followingLeader=true;f.s.follow.desiredActor={};f.s.follow.locomotion=true;
+ f.event();f.step(5000);assert.deepEqual(f.calls,[['follow',2],['stopFollow',2]]);
+ f.step(300);assert.equal(f.calls.length,2);
+ Object.assign(f.s.follow,{followingLeader:false,desiredActor:null,locomotion:false});f.step();
+ assert.deepEqual(f.calls.at(-1),['cast',49807]);f.event({type:'stop',id:2});f.s.group[1].hp=3500;
+ f.step(100);assert.equal(f.calls.length,3);f.s.cast=20000;f.s.castStart=12;f.step();f.step(10000);assert.equal(f.calls.length,3);
+ f.s.cast=0;f.step();f.step(499);assert.equal(f.calls.length,3);f.step(1);assert.deepEqual(f.calls.at(-1),['cast',1401]);
+});
+test('Oath skip if Follow stop not confirmed; no repeat or unsafe cast',()=>{
+ const f=oathFake({}, {followLeader:true});f.ctrl.start(false,false);f.step();
+ f.s.follow.followingLeader=true;f.s.follow.locomotion=true;f.s.follow.desiredActor={};f.event();f.step(5000);f.step(1800);f.step(5000);
+ assert.deepEqual(f.calls,[['follow',2],['stopFollow',2]]);
+});
+test('Oath skip for cooldown, unknown skill, combat, mana, movement; no delayed retry',()=>{
+ for(const patch of [{ready:false},{known:false},{inCombat:true},{mp:5000}]){
+  const f=oathFake();Object.assign(f.s.oath,patch);f.ctrl.start(false,false);f.event();f.step(5000);
+  Object.assign(f.s.oath,{known:true,ready:true,inCombat:false,mp:0});f.step(5000);assert.deepEqual(f.calls,[]);
+ }
+ const f=oathFake();f.s.follow.locomotion=true;f.ctrl.start(false,false);f.event();f.step(5000);assert.deepEqual(f.calls,[]);
+});
+test('Oath ignores dry, off, nonleader, other skill, changed party and teleport generation',()=>{
+ for(const [extra,settings,dry,event,mutate] of [
+  [{},{oathReturn:false},false,oathEvent(),()=>{}],
+  [{},{},true,oathEvent(),()=>{}],
+  [{},{},false,oathEvent({id:3}),()=>{}],
+  [{},{},false,oathEvent({skill:49806}),()=>{}],
+  [{},{},false,oathEvent(),s=>s.inParty=false],
+  [{},{},false,oathEvent(),s=>s.follow.generation++],
+  [{},{},false,oathEvent(),s=>s.follow.leaderId=3],
+  [{},{},false,oathEvent(),s=>s.follow.teleporting=true]
+ ]){
+  const f=oathFake(extra,settings);f.ctrl.start(dry,false);f.event(event);mutate(f.s);f.step(5000);assert.deepEqual(f.calls,[]);
+ }
+});
+test('Oath toggle off cancels pending, but never interrupts own already started cast',()=>{
+ const f=oathFake();f.ctrl.start(false,false);f.event();f.ctrl.setConfig({...f.ctrl.settings,oathReturn:false});f.step(5000);assert.equal(f.calls.length,0);
+ f.ctrl.setConfig({...f.ctrl.settings,oathReturn:true});f.event();f.step(5000);assert.equal(f.calls.length,1);
+ f.ctrl.setConfig({...f.ctrl.settings,oathReturn:false});f.s.group[1].hp=3500;f.step(100);assert.equal(f.calls.length,1);
+ f.ctrl.stop();f.step(10000);assert.equal(f.calls.length,1);
+});
+test('Real Oath observer only accepts current party leader and exact skill, preserves original semantics',()=>{
+ const seen=[],calls=[];
+ const proto={startServerSkill(...args){assert.equal(this,combat);calls.push(args);return 123;},stopSkill(id){assert.equal(this,combat);calls.push(id);return 456;}};
+ const combat=Object.create(proto),n={combat,actors:{inWorld:true,userInfo:{objectId:1,curHp:100},teleportGeneration:1},community:{partyLeaderId:2,partyMembers:new Map([[2,{}]])}};
+ const restore=new Adapter().observeOath(n,e=>seen.push(e));assert.equal(typeof restore,'function');
+ assert.equal(combat.startServerSkill({objectId:2},2,49807,10,20,{},false,42),123);
+ combat.startServerSkill({objectId:2},2,49806,10,20,{},false,43);
+ combat.startServerSkill({objectId:1},1,49807,10,20,{},false,44);
+ assert.equal(combat.stopSkill(2),456);combat.stopSkill(1);assert.equal(seen.length,2);
+ assert.deepEqual(seen[0],oathEvent());assert.equal(seen[1].type,'stop');restore();
+ assert(!Object.hasOwn(combat,'startServerSkill'));assert(!Object.hasOwn(combat,'stopSkill'));assert.equal(calls.length,5);
+});
 console.log(`\n${passed} checks passed`);

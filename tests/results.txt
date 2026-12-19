@@ -81,10 +81,19 @@ PASS Alert while casting; no alert for other target, solo, stale hit, death or d
 PASS Attack hook toggles cleanly, chat exception never stops healing, stale callback invalidated
 PASS Real adapter: exact native Follow pair and 30-unit cancellation, valid identity and live actors
 PASS Real hit hook: original this/result/error preserved, misses, zero, solo and other victims ignored, prototype restored
+PASS Oath opt-in defaults off, strictly boolean and preserves settings
+PASS Oath triggers once at 5000ms, duplicate start does not restart timer or request again
+PASS Oath early STOP cancels, new distinct start can trigger
+PASS Oath waits for current heal and does not issue another heal at due time
+PASS Oath cancels Follow once, waits for actual stop and blocks all new casts until finish
+PASS Oath skip if Follow stop not confirmed; no repeat or unsafe cast
+PASS Oath skip for cooldown, unknown skill, combat, mana, movement; no delayed retry
+PASS Oath ignores dry, off, nonleader, other skill, changed party and teleport generation
+PASS Oath toggle off cancels pending, but never interrupts own already started cast
+PASS Real Oath observer only accepts current party leader and exact skill, preserves original semantics
 
-83 checks passed
+93 checks passed
 PASS compact panel, static reference, collapsed sections, controls, saved settings and safe reload (DOM mock)
-PASS actual 0.1.8 payload: SHA-256 and 0.1.7 -> 0.1.8 startup update
+PASS actual 0.1.9 payload: SHA-256 and 0.1.8 -> 0.1.9 startup update
 PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures
 Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.
-Chromium integration: not run; Chromium executable absent (launcher reports not found).

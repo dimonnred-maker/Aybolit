@@ -93,6 +93,7 @@ assert.equal(JSON.parse(memory.get('bishop-helper-v01-settings')).finishMax,99);
 assert.equal(JSON.parse(memory.get('bishop-helper-v01-settings')).thresholds016,true);
 assert.equal(JSON.parse(memory.get('bishop-helper-v01-settings')).skills.major,false);
 const follow=getSetting(shadow,'Следовать за лидером группы'), alert=getSetting(shadow,'Сообщать об атаке на бишопа');
+const oath=getSetting(shadow,'Возвращаться к месту обета вслед за лидером');assert.equal(oath.checked,false);oath.checked=true;oath.fire('change');assert.equal(JSON.parse(memory.get('bishop-helper-v01-settings')).oathReturn,true);
 assert.equal(follow.checked,false);assert.equal(alert.checked,false);
 follow.checked=true;follow.fire('change');alert.checked=true;alert.fire('change');
 assert.equal(JSON.parse(memory.get('bishop-helper-v01-settings')).followLeader,true);
@@ -110,6 +111,7 @@ assert.equal(getSetting(shadow,'Окончание лечения (%)',true).val
 assert.equal(getSetting(shadow,'Major Heal').checked,false);
 assert.equal(getSetting(shadow,'Battle Heal: крит. HP (%)').value,62);
 assert.equal(getSetting(shadow,'Следовать за лидером группы').checked,true);
+assert.equal(getSetting(shadow,'Возвращаться к месту обета вслед за лидером').checked,true);
 assert.equal(getSetting(shadow,'Сообщать об атаке на бишопа').checked,true);
 assert.equal(sandbox.__BishopHelperPanel.controller.running,false);
 assert.equal(shadow.getElementById('toggle').textContent,'Включить');
