@@ -1,18 +1,72 @@
 // ==UserScript==
 // @name         Aybolit
 // @namespace    https://github.com/dimonnred-maker/Aybolit
-// @version      0.1.2
+// @version      0.1.3
 // @description  Помощник бишопа L2W.io: автохил группы и зелье маны
 // @match        https://l2w.io/*
 // @match        https://*.l2w.io/*
 // @run-at       document-idle
-// @grant        none
-// @sandbox      raw
+// @grant        unsafeWindow
+// @grant        GM_xmlhttpRequest
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_addElement
+// @connect      raw.githubusercontent.com
+// @sandbox      JavaScript
 // @noframes
 // @updateURL    https://raw.githubusercontent.com/dimonnred-maker/Aybolit/main/Aybolit.user.js
 // @downloadURL  https://raw.githubusercontent.com/dimonnred-maker/Aybolit/main/Aybolit.user.js
 // ==/UserScript==
 
+/* Aybolit startup updater: fixed repository, private cache, page-world payload. */
+const AybolitLoader=(()=>{
+  'use strict';
+  const base='https://raw.githubusercontent.com/dimonnred-maker/Aybolit/main/';
+  const manifestUrl=base+'Aybolit.release.json',payloadUrl=base+'Aybolit.payload.js';
+  const parts=v=>typeof v==='string'&&/^(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})$/.test(v)?v.split('.').map(Number):null;
+  function newer(a,b){const x=parts(a),y=parts(b);if(!x||!y)return false;for(let i=0;i<3;i++){if(x[i]!==y[i])return x[i]>y[i];}return false;}
+  const validMeta=m=>!!m&&m.name==='Aybolit'&&m.format===1&&!!parts(m.version)&&typeof m.sha256==='string'&&/^[a-f0-9]{64}$/.test(m.sha256);
+  async function validPackage(p,hash){
+    if(!validMeta(p)||typeof p.code!=='string'||p.code.length>1000000||!p.code.startsWith('/* Aybolit payload '+p.version+' */\n'))return false;
+    try{return await hash(p.code)===p.sha256;}catch{return false;}
+  }
+  async function boot(o){
+    let cached=null;
+    try{const p=await o.readCache();if(p&&newer(p.version,o.installed)&&await validPackage(p,o.hash))cached=p;}catch{}
+    let remote=null;
+    try{
+      const m=await o.fetchManifest(manifestUrl);
+      if(validMeta(m)&&newer(m.version,cached?.version||o.installed)){
+        const p={...m,code:await o.fetchPayload(payloadUrl)};
+        if(await validPackage(p,o.hash))remote=p;
+      }
+    }catch(e){o.warn?.('Проверка GitHub не удалась',e);}
+    for(const p of [remote,cached]){
+      if(!p)continue;
+      try{
+        if(await o.startRemote(p.code,p.version)){
+          if(p===remote){try{await o.writeCache(p);}catch(e){o.warn?.('Кэш недоступен',e);}}
+          return {version:p.version,source:p===remote?'remote':'cache'};
+        }
+      }catch(e){o.warn?.('Не удалось запустить обновление',e);}
+    }
+    await o.startEmbedded();
+    return {version:o.installed,source:'embedded'};
+  }
+  return {newer,validMeta,validPackage,boot,manifestUrl,payloadUrl};
+})();
+if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
+;
+/* Tampermonkey entry; downloaded code runs in the game page, not the GM sandbox. */
+(async()=>{
+  'use strict';
+  const installed='0.1.3';
+  const page=typeof unsafeWindow==='undefined'?window:unsafeWindow;
+  if(page.__AybolitBooting||page.__BishopHelperPanel)return;
+  page.__AybolitBooting=true;
+  const cacheKey='aybolit-last-working-payload-v1';
+  const warn=(...args)=>console.warn('[Aybolit]',...args);
+  function embedded(window,globalThis,Map,Set){
 /* Aybolit v0.1 — deterministic healing policy; no DOM or game calls. */
 (function (root, factory) {
   const api = factory();
@@ -442,7 +496,7 @@
     .actions{display:flex;margin:9px 0}.actions button{width:100%}.actions button{border-radius:7px;padding:8px 6px;font-weight:750;border:1px solid #51685b;background:#2c3b32}.actions .start{background:#70d69b;border-color:#70d69b;color:#10271b}.actions .stop{background:#a54141;border-color:#b85757;color:#fff}
     .quiet{color:#9eaea3;font-size:11px}
     details{border-top:1px solid #324339;margin-top:10px;padding-top:8px}summary{cursor:pointer;color:#cce0d1;font-weight:650;user-select:none}.settings{padding-top:7px;display:grid;gap:6px}.setting{display:flex;justify-content:space-between;align-items:center;gap:7px;min-height:25px;font-size:11px}.setting input[type=number]{width:60px;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px;text-align:right}.setting input[type=checkbox]{accent-color:#70d69b;width:15px;height:15px;margin:0}.setting small{color:#9aac9f}.setting .label{flex:1}.reset{font-size:11px;background:#223229;border:1px solid #43584a;border-radius:5px;padding:6px}.foot{font-size:10px;color:#9bad9f;margin-top:8px}.check{display:flex;align-items:center;gap:6px;font-size:11px;color:#b8c9bc}.check input{accent-color:#70d69b;margin:0}.warning{color:#e3ba76}
-    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.2 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
+    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.3 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
     <div class="body" id="body"><div class="status"><span class="dot" id="dot"></span><span id="status">Ожидаем клиент</span></div>
     <div class="actions"><button class="start" id="toggle">Включить</button></div>
     <label class="check"><input type="checkbox" id="dry">Тест без применения скиллов и зелий</label>
@@ -495,4 +549,52 @@
   const dispose=()=>{clearInterval(uiTimer);sizeObserver.disconnect();window.removeEventListener('resize',clampWindow);controller.stop();host.remove();delete window.__BishopHelperPanel;};
   window.__BishopHelperPanel={dispose,controller};
   render();
+})();
+  }
+  const request=url=>new Promise((resolve,reject)=>{
+    const target=url+'?aybolit='+Date.now();
+    const timer=setTimeout(()=>reject(new Error('GitHub timeout')),4000);
+    const finish=(fn,value)=>{clearTimeout(timer);fn(value);};
+    try{
+      GM_xmlhttpRequest({method:'GET',url:target,anonymous:true,nocache:true,timeout:3500,
+        onload:r=>{
+          try{
+            if(r.status!==200)throw Error('HTTP '+r.status);
+            const u=new URL(r.finalUrl||target),expected=new URL(url);
+            if(u.origin!==expected.origin||u.pathname!==expected.pathname)throw Error('Unexpected GitHub redirect');
+            if(typeof r.responseText!=='string'||r.responseText.length>1000000)throw Error('Invalid response');
+            finish(resolve,r.responseText);
+          }catch(e){finish(reject,e);}
+        },
+        onerror:()=>finish(reject,Error('Network error')),
+        ontimeout:()=>finish(reject,Error('GitHub timeout')),
+        onabort:()=>finish(reject,Error('Request aborted'))
+      });
+    }catch(e){finish(reject,e);}
+  });
+  const hash=async s=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s))),b=>b.toString(16).padStart(2,'0')).join('');
+  async function runPage(code,v){
+    const old=page.__BishopHelperPanel;
+    let el;
+    try{
+      el=await GM_addElement('script',{textContent:code+'\n;window.__AybolitRuntimeVersion='+JSON.stringify(v)+';\n'});
+      return !!page.__BishopHelperPanel&&page.__BishopHelperPanel!==old&&page.__AybolitRuntimeVersion===v;
+    }finally{try{el?.remove();}catch{}}
+  }
+  async function startEmbedded(){
+    try{if(await runPage('('+embedded.toString()+')(window,window,Map,Set);',installed))return;}catch(e){warn('Page injection fallback',e);}
+    embedded(page,page,page.Map,page.Set);
+    page.__AybolitRuntimeVersion=installed;
+  }
+  try{
+    const result=await AybolitLoader.boot({
+      installed,
+      readCache:()=>GM_getValue(cacheKey,null),
+      writeCache:async p=>{const current=await GM_getValue(cacheKey,null);if(!current||!AybolitLoader.newer(current.version,p.version))await GM_setValue(cacheKey,p);},
+      fetchManifest:async url=>JSON.parse(await request(url)),
+      fetchPayload:request,hash,startRemote:runPage,startEmbedded,warn
+    });
+    console.info('[Aybolit] '+result.version+' ('+result.source+')');
+  }catch(e){warn('Startup failed',e);}
+  finally{delete page.__AybolitBooting;}
 })();

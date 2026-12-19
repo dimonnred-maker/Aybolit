@@ -1,0 +1,484 @@
+/* Aybolit payload 0.1.3 */
+/* Aybolit v0.1 — deterministic healing policy; no DOM or game calls. */
+(function (root, factory) {
+  const api = factory();
+  if (typeof window === 'undefined' && typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.__BishopHelperCore = api;
+})(globalThis, function () {
+  'use strict';
+  const ITEMS = Object.freeze({ mana: 9681, ore: 3031, holyWater: 8874 });
+  const SKILLS = Object.freeze({
+    major:   { id: 1401, name: 'Major Heal',          mp: 80,  power: 946,  heal: 988, time: 3129, ore: 1, group: false },
+    battle:  { id: 1218, name: 'Greater Battle Heal', mp: 179, power: 858,  heal: 900, time: 1251, ore: 0, group: false },
+    restore: { id: 1258, name: 'Restore Life',        mp: 159, power: 0,    heal: 0,   time: 5007, ore: 0, group: false },
+    group:   { id: 1402, name: 'Major Group Heal',    mp: 239, power: 1170, heal: 1212,time: 4381, ore: 4, group: true },
+    balance: { id: 1335, name: 'Balance Life',        mp: 123, power: 0,    heal: 0,   time: 3129, ore: 0, group: true },
+    bene:    { id: 1271, name: 'Benediction',         mp: 214, power: 0,    heal: 0,   time: 4381, ore: 0, group: true }
+  });
+  const DEFAULTS = Object.freeze({ start: 80, finish: 95, emergency: 40, restoreDeficit: 30,
+    groupStart: 80, groupMin: 2, balanceCritical: 30, balanceSafe: 45, beneCritical: 25,
+    potionMp: 60, singleRange: 600, groupRange: 740,
+    skills: Object.freeze(Object.fromEntries(Object.keys(SKILLS).map(k => [k,true]))), potion: true });
+  const finite = Number.isFinite;
+  const pct = (hp, max) => max > 0 ? 100 * hp / max : 0;
+  const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo,x));
+  function config(raw = {}) {
+    const c = { ...DEFAULTS, skills: {...DEFAULTS.skills} };
+    for (const k of Object.keys(DEFAULTS)) {
+      if (typeof DEFAULTS[k] === 'number' && raw[k] !== '' && raw[k] !== null && finite(Number(raw[k]))) c[k] = Number(raw[k]);
+    }
+    c.finish = clamp(c.finish, 1, 100);
+    c.start = clamp(c.start, 1, c.finish);
+    c.emergency = clamp(c.emergency, 1, c.start);
+    c.groupStart = clamp(c.groupStart,1,c.finish);
+    c.groupMin = Math.round(clamp(c.groupMin,2,9));
+    c.restoreDeficit = clamp(c.restoreDeficit, 30, 99);
+    c.balanceCritical = clamp(c.balanceCritical,1,c.start);
+    c.balanceSafe = clamp(c.balanceSafe,c.balanceCritical,100);
+    c.beneCritical = clamp(c.beneCritical,1,c.start);
+    c.potionMp = clamp(c.potionMp,1,100);
+    c.singleRange = clamp(c.singleRange,1,600);
+    c.groupRange = clamp(c.groupRange,1,740);
+    for (const k of Object.keys(SKILLS)) if (typeof raw.skills?.[k] === 'boolean') c.skills[k] = raw.skills[k];
+    if (typeof raw.potion === 'boolean') c.potion = raw.potion;
+    return c;
+  }
+  function alive(p) { return p && !p.dead && finite(p.hp) && finite(p.maxHp) && p.hp > 0 && p.maxHp > 0; }
+  function inRange(p, range) { return alive(p) && (p.self || (finite(p.distance) && p.distance <= range)); }
+  function updateActive(group, active, c) {
+    const next = new Set();
+    for (const p of group) {
+      if (!alive(p)) continue;
+      const h = pct(p.hp,p.maxHp);
+      if (h >= c.finish) continue;
+      if (active.has(p.id) || h < c.start) next.add(p.id);
+    }
+    return next;
+  }
+  function choose(s, active, c, blocked = new Set(), settling = new Set()) {
+    if (!s || !alive(s.self)) return null;
+    const group = s.group.filter(alive);
+    const hpct = p => pct(p.hp,p.maxHp);
+    const deficit = p => Math.max(0,p.maxHp-p.hp);
+    const need = p => active.has(p.id) && hpct(p) < c.finish;
+    const groupAll = group.filter(p=>inRange(p,c.groupRange));
+    const single = group.filter(p=>inRange(p,c.singleRange) && !settling.has(p.id));
+    const groupReady = groupAll.every(p=>!settling.has(p.id));
+    const groupCare = groupAll.filter(p=>need(p) || hpct(p)<c.groupStart);
+    const urgent = p => hpct(p) < c.emergency;
+    const ranked = [...single].sort((a,b)=>hpct(a)-hpct(b) || (b.lossRate||0)-(a.lossRate||0) || Number(b.self)-Number(a.self));
+    const candidate = ranked.find(need);
+    const data = k => s.skills[k];
+    const ready = (k,p) => {
+      const d = data(k), def = SKILLS[k];
+      return c.skills[k] && d?.ready === true && s.self.mp >= d.mp && s.ore >= def.ore && !blocked.has(k+':*') && (!p || !blocked.has(k+':'+p.id));
+    };
+    const action = (k,p,reason, targets = []) => ({ type:'heal', key:k, skillId:SKILLS[k].id, targetId:p?.id ?? null,
+      reason, affected:p ? [p.id] : targets.map(t=>t.id) });
+    const heal = (k,p) => Math.min(deficit(p), data(k)?.heal ?? SKILLS[k].heal);
+    const time = k => Math.max(1,data(k)?.time ?? SKILLS[k].time);
+    // Benediction has priority over a potion only in a genuine group emergency.
+    if (groupReady && groupAll.length >= 2 && groupCare.length >= 2 && groupCare.some(p=>hpct(p)<c.beneCritical) &&
+      pct(s.self.mp,s.self.maxMp)<25 && ready('bene'))
+      return action('bene',null,'Критическая ситуация в группе, MP < 25%',groupAll);
+    // Balance is not a net heal; predict the resulting weighted percentage for every affected member.
+    const weakest = [...groupAll].sort((a,b)=>hpct(a)-hpct(b))[0];
+    const balanceCoverage = group.every(p=>p.self || (finite(p.distance) && (p.distance<=c.groupRange || p.distance>800)));
+    if (groupReady && balanceCoverage && groupAll.length >= 2 && weakest && hpct(weakest)<c.balanceCritical && ready('balance')) {
+      const average = pct(groupAll.reduce((n,p)=>n+p.hp,0),groupAll.reduce((n,p)=>n+p.maxHp,0));
+      const safe = average >= c.balanceSafe && average-hpct(weakest)>=15 && groupAll.every(p=>{
+        const projectedHp = p.maxHp*average/100;
+        return projectedHp - (p.lossRate||0)*time('balance')/1000 >= p.maxHp*c.balanceSafe/100;
+      });
+      if (safe) return action('balance',null,`Выравнивание HP до ≈${Math.round(average)}%`,groupAll);
+    }
+    // Critical single-target care beats a slow group cast where possible.
+    const emergency = ranked.find(p=>need(p)&&urgent(p)&&ready('battle',p));
+    if (emergency) return action('battle',emergency,'Критически низкое HP');
+    // Group Heal requires at least two wounded/ongoing patients, and a useful aggregate gain.
+    if (groupReady && groupCare.length>=c.groupMin && ready('group')) {
+      const total = groupCare.reduce((n,p)=>n+heal('group',p),0);
+      const singleBest = candidate ? Math.max(heal('major',candidate),heal('battle',candidate)) : SKILLS.major.heal;
+      // Compare useful HP per cast time rather than raw skill power.
+      if (total > singleBest && total/time('group') >= singleBest/time('major'))
+        return action('group',null,`Массовый хил · ${groupCare.length} раненых`,groupAll);
+    }
+    for (const p of ranked.filter(need)) {
+      const restore = Math.min(deficit(p),p.maxHp*0.30);
+      const enoughTime = p.hp - (p.lossRate||0)*time('restore')/1000 > p.maxHp*c.emergency/100;
+      if (!urgent(p) && deficit(p)>=p.maxHp*c.restoreDeficit/100 && enoughTime && ready('restore',p) &&
+          restore >= (data('major')?.heal ?? SKILLS.major.heal)*1.25 &&
+          restore/time('restore') >= (data('major')?.heal ?? SKILLS.major.heal)/time('major'))
+        return action('restore',p,'Выгодное процентное восстановление');
+      if (ready('major',p)) return action('major',p,'Долечивание до целевого HP');
+      if (ready('battle',p)) return action('battle',p,'Major Heal недоступен');
+      // Restore fallback also works if ore or normal heals are not available.
+      if (p.hp-(p.lossRate||0)*time('restore')/1000>p.maxHp*0.1 && deficit(p)>=p.maxHp*c.restoreDeficit/100 && ready('restore',p))
+        return action('restore',p,'Обычные хилы недоступны');
+    }
+    return null;
+  }
+  function potionNeeded(s,c) {
+    return c.potion && alive(s?.self) && s.self.maxMp>0 && pct(s.self.mp,s.self.maxMp)<=c.potionMp &&
+      s.potions>0 && s.potionCooldown===0;
+  }
+  return {ITEMS,SKILLS,DEFAULTS,config,pct,alive,inRange,updateActive,choose,potionNeeded};
+});
+;
+/* Aybolit v0.1 — client adapter and non-overlapping action state machine. */
+(function (root, factory) {
+  const core = typeof window === 'undefined' && typeof module !== 'undefined' && module.exports ? require('./core.js') : root.__BishopHelperCore;
+  const api = factory(core);
+  if (typeof window === 'undefined' && typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.__BishopHelperClient = api;
+})(globalThis, function (C) {
+  'use strict';
+  const {SKILLS,ITEMS} = C;
+  const finite = Number.isFinite;
+  const nowDefault = () => performance.now();
+  const num = (n, fallback=0) => finite(n) ? n : fallback;
+  function itemCount(inv, id) { return [...inv.values()].filter(i=>i.itemId===id && i.count>0).reduce((a,i)=>a+i.count,0); }
+  // Interlude crystalType 0..5: NG, D, C, B, A, S.
+  const BLESSED_SHOTS=Object.freeze([
+    {id:3947,grade:'NG'},{id:3948,grade:'D'},{id:3949,grade:'C'},
+    {id:3950,grade:'B'},{id:3951,grade:'A'},{id:3952,grade:'S'}
+  ]);
+  function blessedShotState(n,strings) {
+    const inv=n?.items?.inventory;
+    if(!(inv instanceof Map))return {state:'unknown',count:null};
+    const equipped=[...inv.values()].filter(i=>i.isEquipped && strings?.itemInfos?.[i.itemId]?.templateClass==='weapon');
+    // Right hand is preferred; a two-handed weapon is also a single equipped weapon.
+    const weapon=equipped.find(i=>i.bodyPart===128)??(equipped.length===1?equipped[0]:null);
+    if(!weapon)return {state:'noWeapon',count:null};
+    const info=strings.itemInfos[weapon.itemId];
+    const shot=Number.isInteger(info.crystalType)?BLESSED_SHOTS[info.crystalType]:null;
+    if(!shot)return {state:'unknown',count:null};
+    const count=itemCount(inv,shot.id),need=Number.isInteger(info.spiritshots)&&info.spiritshots>0?info.spiritshots:1;
+    const auto=n.items.autoSoulShots instanceof Set?n.items.autoSoulShots.has(shot.id):null;
+    const supported=auto!==null&&typeof n.session?.game?.requestAutoSoulShot==='function';
+    return {itemId:shot.id,grade:shot.grade,count,need,auto,supported,
+      state:count<need?'empty':auto===true?'active':supported?'inactive':'unsupported'};
+  }
+  function shotStatus(shot){
+    if(!shot)return 'Статус магических сосок неизвестен';
+    const name=shot.grade?'Blessed Spiritshot '+shot.grade:'Blessed Spiritshot';
+    if(shot.state==='active')return name+': авторасход включён';
+    if(shot.state==='inactive')return name+': авторасход выключен';
+    if(shot.state==='empty')return name+': недостаточно сосок';
+    if(shot.state==='noWeapon')return 'Соски: оружие не определено';
+    if(shot.state==='unsupported')return name+': управление авторасходом недоступно';
+    return 'Соски: грейд оружия не определён';
+  }
+  function itemCooldown(reuse,id,now) {
+    const cd = reuse.get(id);
+    if (!cd) return 0;
+    if (!finite(cd.remainingSeconds) || !finite(cd.receivedAt)) return null;
+    return Math.max(0, cd.remainingSeconds*1000-(now-cd.receivedAt));
+  }
+  function vitals(p, self, distance, actor) {
+    return { id:p.objectId, name:p.name || String(p.objectId), self, distance,
+      hp:p.curHp, maxHp:p.maxHp, mp:p.curMp, maxMp:p.maxMp, cp:p.curCp,maxCp:p.maxCp,
+      dead: Boolean(p.isAlikeDead || p.isDead || actor?.isDead), classId:p.classId, level:p.level };
+  }
+  function distance(a,b) {
+    if (!a || !b || ![a.x,a.y,a.z,b.x,b.y,b.z].every(finite)) return null;
+    return Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
+  }
+  class Adapter {
+    constructor(getGame = ()=>globalThis.renderManager?.manGame, now=nowDefault) { this.getGame=getGame; this.now=now; }
+    capture() {
+      const g = this.getGame(), n=g?.manNetwork, u=g?.manGUI, me=n?.actors?.userInfo;
+      if (!n?.actors?.inWorld || !me?.objectId || !(n.community?.partyMembers instanceof Map) || !(n.community?.partyPositions instanceof Map) ||
+          !(n.items?.inventory instanceof Map) || !(n.items?.sharedItemReuse instanceof Map) || !(n.items?.skills instanceof Map) ||
+          !(u?.knownSkills instanceof Map) || !(u.skillCoolTimes instanceof Map) || !(u.gauges instanceof Map) ||
+          typeof u.deps?.clock?.getCurrentTime !== 'function' || typeof n.combat?.useSkill !== 'function' ||
+          typeof n.getTargetId !== 'function' || typeof n.requestPartyMemberAction !== 'function' || typeof n.useItem !== 'function') return null;
+      if (![me.curHp,me.maxHp,me.curMp,me.maxMp].every(finite) || me.maxHp<=0 || me.maxMp<=0) return null;
+      const gameNow=u.deps.clock.getCurrentTime();
+      if (!finite(gameNow)) return null;
+      const gauge=u.gauges.get(0);
+      if (gauge && ![gauge.remaining,gauge.startedAt].every(finite)) return null;
+      const cast = gauge ? Math.max(0,gauge.remaining-(gameNow-gauge.startedAt)) : 0;
+      const group = [vitals(me,true,0)];
+      for (const p of n.community.partyMembers.values()) {
+        if (p.objectId===me.objectId || !p.objectId || ![p.curHp,p.maxHp].every(finite) || p.maxHp<=0) continue;
+        const pos = n.community.partyPositions.get(p.objectId);
+        group.push(vitals(p,false,distance(me,pos),n.actors.objects?.get(p.objectId)));
+      }
+      let strings;
+      try { strings=n.ui?.getStrings?.(); } catch { /* game resources may still be loading */ }
+      const skills={};
+      for (const [k,d] of Object.entries(SKILLS)) {
+        const level = u.knownSkills.get(d.id), learned=n.items.skills.get(d.id);
+        if (!level || !learned || learned.isPassive) { skills[k]={level:0,ready:false,cooldown:null,mp:d.mp,heal:d.heal,time:d.time}; continue; }
+        const cd = u.skillCoolTimes.get(`${d.id}:${level}`);
+        const cooldown = cd ? (finite(cd.endsAt)?Math.max(0,cd.endsAt-gameNow):null) : 0;
+        const info=strings?.skillInfos?.[`${d.id}:${level}`];
+        const power=Number(info?.description?.match(/\bPower\s+(\d+(?:\.\d+)?)/i)?.[1]);
+        const estimatedHeal = power>0 && d.power>0 ? Math.round(power + (d.heal-d.power)) : d.heal;
+        // Only a planning estimate. Real cast timing is always read from gauge 0.
+        const ratio=me.castSpd>0?532/me.castSpd:1;
+        const time=d.time*ratio; // all measured on this client at 532 Cast Speed
+        skills[k]={level,ready:cooldown===0,cooldown,mp:finite(info?.mpConsume)&&info.mpConsume>=0?info.mpConsume:d.mp,
+          heal:estimatedHeal,time,cdStart:cd?.startedAt??null};
+      }
+      const inv=n.items.inventory, pot=[...inv.values()].find(i=>i.itemId===ITEMS.mana && i.count>0);
+      const pc=n.items.sharedItemReuse.get(ITEMS.mana);
+      return {game:g,network:n, self:group[0],group,skills,cast,castStart:gauge?.startedAt??null,target:n.getTargetId(),
+        castSpd:me.castSpd, shots:blessedShotState(n,strings), ore:itemCount(inv,ITEMS.ore), potions:itemCount(inv,ITEMS.mana), holyWater:itemCount(inv,ITEMS.holyWater),
+        potionObjectId:pot?.objectId??null,potionCooldown:itemCooldown(n.items.sharedItemReuse,ITEMS.mana,this.now()),potionReceived:pc?.receivedAt??null};
+    }
+    select(s,id) { s.network.requestPartyMemberAction(id,false,false); }
+    cast(s,id) { s.network.combat.useSkill(id); }
+    drink(s) { s.network.useItem(s.potionObjectId); }
+    enableShots(s) {
+      // The client shortcut handler calls this exact method with item ID and a boolean.
+      // Set true explicitly, never toggle off. No inventory slot or shortcut is required.
+      if(s.shots?.state==='inactive'&&s.shots.supported)
+        s.network.session.game.requestAutoSoulShot(s.shots.itemId,true);
+    }
+  }
+  const POLL=50, TARGET_TIMEOUT=1800, START_TIMEOUT=2200, POTION_TIMEOUT=1800, HP_TIMEOUT=450, RETRY_TIMEOUT=1800, SHOT_RETRY=5000;
+  class Controller {
+    constructor(adapter,settings=C.DEFAULTS,now=nowDefault) {
+      this.adapter=adapter;this.config=C.config(settings);this.now=now;
+      this.running=false;this.dry=false;this.active=new Set();this.settling=new Map();this.blocked=new Map();this.loss=new Map();
+      this.pending=null;this.last=null;this.shotRequests=new Map();this.shotNotice='';this.logs=[];this.status='Остановлен';this.timer=null;this.errors=0;
+    }
+    log(line) { this.logs.unshift({time:new Date().toLocaleTimeString('ru-RU'),line}); if(this.logs.length>35)this.logs.length=35; }
+    setConfig(settings) { this.config=C.config(settings); }
+    start(dry=false,autoTimer=true) {
+      if (this.running) return true;
+      let s;
+      try { s=this.adapter.capture(); } catch(e) { this.status='Ошибка чтения клиента';this.log(String(e));return false; }
+      if (!s || !C.alive(s.self)) { this.status='Войди живым персонажем в игру';return false; }
+      if (!Object.values(s.skills).some(d=>d.level>0)) { this.status='Лечащие скиллы не найдены';return false; }
+      this.running=true;this.dry=dry;this.game=s.game;this.character=s.self.id;this.active=new Set();this.loss.clear();this.blocked.clear();this.settling.clear();this.pending=null;this.errors=0;this.last=s;this.shotRequests.clear();this.shotNotice='';
+      this.log(dry?'Симуляция: команды не отправляются':'Лечение включено');
+      this.status=dry?'Симуляция':'Активен';
+      if(autoTimer)this.timer=setInterval(()=>this.tick(),POLL);
+      return true;
+    }
+    stop(reason='Остановлен') {
+      clearInterval(this.timer);this.timer=null;this.running=false;this.pending=null;this.settling.clear();this.active.clear();this.blocked.clear();this.status=reason;this.log(reason);
+    }
+    fail(action,reason) {
+      this.log(reason); const t=this.now(); this.pending=null; this.errors++;
+      if (action?.type==='heal') this.blocked.set(action.key+':'+(action.targetId??'*'),t+RETRY_TIMEOUT);
+      else this.blocked.set('potion',t+RETRY_TIMEOUT);
+      this.status=reason;
+      if(this.errors>=5)this.stop('Остановлен: 5 неподтверждённых действий подряд');
+    }
+    updateLoss(s,t) {
+      const present=new Set(s.group.map(p=>p.id));
+      for(const id of this.loss.keys())if(!present.has(id))this.loss.delete(id);
+      for(const p of s.group) {
+        let v=this.loss.get(p.id);
+        if(!v)v={hp:p.hp,at:t,rate:0,rateAt:t};
+        v.rate*=Math.exp(-Math.max(0,t-v.rateAt)/3000);v.rateAt=t;
+        if(p.hp!==v.hp) {
+          if(p.hp<v.hp && !this.settling.has(p.id))v.rate=Math.max(v.rate,(v.hp-p.hp)*1000/Math.max(750,t-v.at));
+          v.hp=p.hp;v.at=t;
+        }
+        p.lossRate=v.rate;this.loss.set(p.id,v);
+      }
+    }
+    tick() {
+      if(!this.running)return;
+      try { this.step(); } catch(e) { this.stop('Остановлен: ошибка клиента');this.log(String(e?.message??e)); }
+    }
+    step() {
+      const t=this.now(), s=this.adapter.capture();
+      if(!s || s.game!==this.game || s.self.id!==this.character) { this.stop('Остановлен: клиент или персонаж сменился');return; }
+      this.last=s;
+      if(!C.alive(s.self)){this.stop('Остановлен: бишоп погиб');return;}
+      this.updateLoss(s,t);
+      for(const [k,until] of this.blocked)if(t>=until)this.blocked.delete(k);
+      this.active=C.updateActive(s.group,this.active,this.config);
+      // A completed gauge can precede the HP packet. Suppress only affected patients;
+      // other injured characters are still eligible immediately.
+      for(const [id,q] of this.settling){
+        const p=s.group.find(x=>x.id===id);
+        if(C.alive(p) && q.balance && p.hp<q.hp && C.pct(p.hp,p.maxHp)<this.config.finish)this.active.add(id);
+        if(!C.alive(p) || t>=q.until || (!q.balance && p.hp>=p.maxHp*this.config.finish/100) || Math.abs(p.hp-q.hp)>=q.minChange)
+          this.settling.delete(id);
+      }
+      const choose=()=>C.choose(s,this.active,this.config,new Set(this.blocked.keys()),new Set(this.settling.keys()));
+      if(this.dry){
+        const a=choose();this.status=a?`Симуляция: ${SKILLS[a.key].name} — ${s.group.find(p=>p.id===a.targetId)?.name??a.reason}`:
+          C.potionNeeded(s,this.config)?'Симуляция: зелье маны':'Симуляция: ожидание';return;
+      }
+      const q=this.pending;
+      // Prime on startup/idle, even while the party is healthy. During an acknowledged
+      // cast do not send unrelated commands. Auto shots never block a heal.
+      this.maintainShots(s,t,s.cast===0&&(!q||q.phase==='target'));
+      if(q?.phase==='potion'){
+        if(s.potions<q.count || (s.potionReceived!==null && s.potionReceived!==q.received)) {
+          this.pending=null;this.errors=0;this.log('Зелье маны подтверждено');
+        }else if(t>=q.until)this.fail(q.action,'Зелье: нет подтверждения');
+        else {this.status='Ожидаем подтверждение зелья';return;}
+      } else if(q?.phase==='target'){
+        if(s.target===q.action.targetId){
+          this.pending=null;const a=choose();
+          if(a && a.targetId===s.target && s.cast===0){this.sendHeal(s,a,t);return;}
+          // Situation changed while waiting; recompute, not a stale queued cast.
+        }else if(t>=q.until)this.fail(q.action,'Цель не подтвердилась');
+        else {this.status='Выбор цели';return;}
+      } else if(q?.phase==='start'){
+        if(s.cast>0 && s.castStart!==q.gaugeBefore){q.phase='casting';q.until=t+Math.max(30000,s.cast+5000);q.baseline=this.baseline(s,q.action);this.status=`Каст: ${SKILLS[q.action.key].name}`;return;}
+        const state=s.skills[q.action.key];
+        // In a throttled tab a complete short cast may have happened between ticks.
+        if(s.cast===0 && state?.cdStart!==null && state?.cdStart!==q.cdBefore){this.finish(s,q,t);}
+        else if(t>=q.until)this.fail(q.action,`Нет начала каста: ${SKILLS[q.action.key].name}`);
+        else {this.status=`Ожидаем начало: ${SKILLS[q.action.key].name}`;return;}
+      } else if(q?.phase==='casting'){
+        if(s.cast>0){if(t>=q.until){this.stop('Остановлен: индикатор каста завис');return;}
+          q.baseline=this.baseline(s,q.action);this.status=`Каст: ${SKILLS[q.action.key].name}`;return;}
+        this.finish(s,q,t);
+      }
+      if(!this.running)return;
+      if(s.cast>0){this.status='Идёт текущий каст';return;}
+      const a=choose();
+      // Never spend a potion before a selected Benediction in an emergency.
+      if(a?.key!=='bene' && C.potionNeeded(s,this.config) && !this.blocked.has('potion') && s.potionObjectId){
+        this.pending={phase:'potion',action:{type:'potion'},count:s.potions,received:s.potionReceived,until:t+POTION_TIMEOUT};
+        this.adapter.drink(s);this.log('Запрос: Превосходное зелье маны');this.status='Используем зелье маны';return;
+      }
+      if(!a){this.status=this.settling.size?'Уточняем результат лечения':this.active.size?'Ожидание доступного хила':'Группа здорова';return;}
+      if(a.targetId!==null && s.target!==a.targetId){
+        this.pending={phase:'target',action:a,until:t+TARGET_TIMEOUT};this.adapter.select(s,a.targetId);this.status='Выбор цели';return;
+      }
+      this.sendHeal(s,a,t);
+    }
+    maintainShots(s,t,maySend=true){
+      const shot=s.shots;
+      if(!shot||this.dry)return;
+      const notice=String(shot.itemId??'')+':'+shot.state;
+      if(notice!==this.shotNotice){
+        this.shotNotice=notice;
+        this.log(shotStatus(shot));
+      }
+      if(shot.state==='active'){
+        this.shotRequests.delete(shot.itemId);
+        return;
+      }
+      if(!maySend||s.cast!==0||shot.state!=='inactive'||!shot.supported||typeof this.adapter.enableShots!=='function')return;
+      if(t<(this.shotRequests.get(shot.itemId)??-Infinity))return;
+      this.shotRequests.set(shot.itemId,t+SHOT_RETRY);
+      try {
+        this.adapter.enableShots(s);
+        this.log('Запрос: авторасход Blessed Spiritshot '+shot.grade);
+      } catch(e) {
+        this.log('Соски: запрос не отправлен; лечение продолжается');
+      }
+    }
+    baseline(s,a){return new Map(s.group.filter(p=>a.affected.includes(p.id)).map(p=>[p.id,p.hp]));}
+    sendHeal(s,a,t){
+      if(s.cast!==0 || !s.skills[a.key]?.ready || (a.targetId!==null&&s.target!==a.targetId))return;
+      this.maintainShots(s,t);
+      for(const id of a.affected){const p=s.group.find(p=>p.id===id);if(C.alive(p)&&C.pct(p.hp,p.maxHp)<this.config.finish&&(this.active.has(id)||C.pct(p.hp,p.maxHp)<this.config.groupStart||a.key==='balance'||a.key==='bene'))this.active.add(id);}
+      this.pending={phase:'start',action:a,until:t+START_TIMEOUT,gaugeBefore:s.castStart,cdBefore:s.skills[a.key].cdStart,baseline:this.baseline(s,a)};
+      this.adapter.cast(s,a.skillId);
+      const target=s.group.find(p=>p.id===a.targetId);
+      this.log(`${SKILLS[a.key].name}${target?' → '+target.name:' · '+a.reason}`);
+      this.status=`Запрос: ${SKILLS[a.key].name}`;
+    }
+    finish(s,q,t){
+      this.pending=null;this.errors=0;
+      for(const [id,hp] of q.baseline){
+        const p=s.group.find(p=>p.id===id);if(!C.alive(p))continue;
+        const estimated=q.action.key==='restore'?p.maxHp*0.3:q.action.key==='balance'||q.action.key==='bene'?p.maxHp*0.2:(s.skills[q.action.key]?.heal||500);
+        const minChange=Math.max(50,Math.min(estimated*0.15,Math.abs(p.maxHp-hp)*0.45));
+        const balance=q.action.key==='balance';
+        if(balance && p.hp<hp && C.pct(p.hp,p.maxHp)<this.config.finish)this.active.add(id);
+        if(Math.abs(p.hp-hp)<minChange && (balance || C.pct(p.hp,p.maxHp)<this.config.finish))
+          this.settling.set(id,{hp,until:t+HP_TIMEOUT,minChange,balance});
+      }
+      this.log(`${SKILLS[q.action.key].name}: индикатор завершён`);
+    }
+    peek(){try{return this.adapter.capture();}catch{return null;}}
+  }
+  return {Adapter,Controller,itemCount,itemCooldown,distance,blessedShotState,shotStatus,POLL};
+});
+;
+/* Aybolit v0.1 — local in-game control panel. */
+(() => {
+  'use strict';
+  const C=window.__BishopHelperCore, Client=window.__BishopHelperClient;
+  if(!C||!Client||!document.body)return;
+  const OLD=window.__BishopHelperPanel;
+  if(OLD?.dispose)OLD.dispose();
+  const KEY='bishop-helper-v01-settings';
+  let settings;
+  try { settings=C.config(JSON.parse(localStorage.getItem(KEY)||'{}')); } catch {settings=C.config();}
+  const controller=new Client.Controller(new Client.Adapter(),settings);
+  const host=document.createElement('div');host.id='bishop-helper-v01';
+  Object.assign(host.style,{position:'fixed',top:'78px',right:'18px',zIndex:'2147483600',width:'max-content',maxWidth:'calc(100vw - 8px)'});
+  document.body.appendChild(host);
+  const shadow=host.attachShadow({mode:'open'});
+  shadow.innerHTML=`<style>
+    :host{font:13px/1.35 system-ui,Arial,sans-serif;color:#e8ede8;box-sizing:border-box;pointer-events:auto;color-scheme:dark;display:block}
+    *{box-sizing:border-box} button,input{font:inherit} button{cursor:pointer;color:inherit} button:disabled{opacity:.45;cursor:default}
+    .panel{width:300px;min-width:240px;max-width:calc(100vw - 12px);min-height:140px;max-height:calc(100vh - 26px);background:#121917f5;border:1px solid #385347;border-radius:12px;box-shadow:0 12px 35px #0009;overflow:hidden;resize:both;display:flex;flex-direction:column}.panel[hidden],.mini[hidden]{display:none!important}.mini{display:flex;align-items:center;gap:7px;padding:8px 11px;background:#1a2821;border:1px solid #496651;border-radius:8px;box-shadow:0 4px 16px #0008;font-weight:700;touch-action:none}.mini.on{border-color:#71d99c;color:#71d99c}.req{color:#ff7777;font-size:12px;margin:8px 0 0;font-weight:650}.spell-name{color:#9ed7ff}.resource-name{color:#f3cf70}.reference{font-size:12px;line-height:1.55}.reference p{margin:8px 0 0}.reference ul{margin:3px 0 0;padding-left:17px}
+    .head{padding:10px 12px;display:flex;align-items:center;gap:8px;background:#1a2821;cursor:move;user-select:none;touch-action:none}
+    .mark{display:grid;place-items:center;width:30px;height:30px;border-radius:7px;background:#71d99c;color:#14251c;font-size:23px;font-weight:800;line-height:1}
+    .brand{font-weight:750;font-size:15px;letter-spacing:.015em}.sub{color:#93b5a2;font-size:10px}.head button{margin-left:auto;background:#24372c;border:1px solid #3c5547;border-radius:6px;padding:3px 8px}
+    .body{padding:11px 12px;overflow:auto;scrollbar-width:thin}.body[hidden]{display:none}
+    .status{display:flex;gap:7px;align-items:center;color:#c3d6c9;font-size:12px;min-height:20px;overflow-wrap:anywhere}.dot{width:8px;height:8px;border-radius:50%;background:#7b8981;flex:none}.dot.on{background:#68db93;box-shadow:0 0 7px #68db9366}
+    .actions{display:flex;margin:9px 0}.actions button{width:100%}.actions button{border-radius:7px;padding:8px 6px;font-weight:750;border:1px solid #51685b;background:#2c3b32}.actions .start{background:#70d69b;border-color:#70d69b;color:#10271b}.actions .stop{background:#a54141;border-color:#b85757;color:#fff}
+    .quiet{color:#9eaea3;font-size:11px}
+    details{border-top:1px solid #324339;margin-top:10px;padding-top:8px}summary{cursor:pointer;color:#cce0d1;font-weight:650;user-select:none}.settings{padding-top:7px;display:grid;gap:6px}.setting{display:flex;justify-content:space-between;align-items:center;gap:7px;min-height:25px;font-size:11px}.setting input[type=number]{width:60px;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px;text-align:right}.setting input[type=checkbox]{accent-color:#70d69b;width:15px;height:15px;margin:0}.setting small{color:#9aac9f}.setting .label{flex:1}.reset{font-size:11px;background:#223229;border:1px solid #43584a;border-radius:5px;padding:6px}.foot{font-size:10px;color:#9bad9f;margin-top:8px}.check{display:flex;align-items:center;gap:6px;font-size:11px;color:#b8c9bc}.check input{accent-color:#70d69b;margin:0}.warning{color:#e3ba76}
+    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.3 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
+    <div class="body" id="body"><div class="status"><span class="dot" id="dot"></span><span id="status">Ожидаем клиент</span></div>
+    <div class="actions"><button class="start" id="toggle">Включить</button></div>
+    <label class="check"><input type="checkbox" id="dry">Тест без применения скиллов и зелий</label>
+    <div class="warning quiet" id="shotWarning" style="margin-top:5px" hidden></div>
+    <details id="reference"><summary>Справочная информация</summary><div class="reference">
+    <p class="spell-name"><strong>Заклинания</strong></p><ul class="spell-name" id="skills"></ul>
+    <p class="resource-name"><strong>Ресурсы</strong></p><ul class="resource-name"><li>Превосходное зелье маны</li><li>Spirit Ore</li><li>Blessed Spiritshot</li></ul>
+    <div class="req">Мин. уровень: 40 · полный набор: 76</div>
+    </div></details>
+    <details id="healingSettings"><summary>Настройки лечения</summary><div id="settings" class="settings"></div><button class="reset" id="reset">Вернуть стандартные настройки</button></details>
+    <div class="foot warning" id="visibility" hidden></div></div></div>`;
+  const $=id=>shadow.getElementById(id);
+  const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=String(text);return e;};
+  for(const d of Object.values(C.SKILLS))$('skills').append(el('li','',d.name));
+  function render(){
+    const s=controller.peek();
+    $('status').textContent=controller.running?controller.status:s?(controller.status==='Остановлен'?'Готов к запуску':controller.status):'Ожидаем игровой клиент';
+    $('dot').classList.toggle('on',controller.running);$('toggle').disabled=!controller.running&&(!s||!C.alive(s.self));$('toggle').textContent=controller.running?'Выключить':'Включить';$('toggle').className=controller.running?'stop':'start';$('toggle').setAttribute('aria-pressed',String(controller.running));$('mini').classList.toggle('on',controller.running);$('miniStatus').textContent=controller.running?(controller.dry?'ТЕСТ':'ВКЛ'):'ВЫКЛ';$('dry').disabled=controller.running;
+    // Vital signs, resources and cast state are still read by the controller;
+    // only actionable warnings are rendered, not a second copy of the game UI.
+    const shotWarning=controller.running&&!controller.dry&&s&&s.shots?.state!=='active'&&(s.shots?.state!=='inactive'||controller.shotRequests.has(s.shots.itemId));
+    $('shotWarning').hidden=!shotWarning;
+    $('shotWarning').textContent=shotWarning?Client.shotStatus(s.shots):'';
+    $('visibility').hidden=!document.hidden||!controller.running;
+    $('visibility').textContent=document.hidden?'Фоновая вкладка: браузер может замедлять таймеры.':'';
+  }
+  function persist(){try{localStorage.setItem(KEY,JSON.stringify(settings));}catch{/* preferences are optional */}}
+  const fields=[['start','Major Heal: начало (%)',1,100],['finish','Окончание лечения (%)',1,100],['emergency','Battle Heal: крит. HP (%)',1,100],
+    ['restoreDeficit','Restore Life: дефицит HP (%)',30,99],['groupStart','Group Heal: начало (%)',1,100],['groupMin','Group Heal: мин. раненых',2,9],
+    ['balanceCritical','Balance Life: крит. HP (%)',1,100],['balanceSafe','Balance Life: безопасный HP (%)',1,100],['beneCritical','Benediction: крит. HP (%)',1,100],['potionMp','Зелье при MP ≤ (%)',1,100],
+    ['singleRange','Радиус одиночных хилов',1,600],['groupRange','Радиус массовых хилов',1,740]];
+  function apply(next){settings=C.config(next);controller.setConfig(settings);persist();syncFields();}
+  const controls=[];
+  for(const [k,label,min,max] of fields){const row=el('label','setting');row.append(el('span','label',label));const input=el('input');input.type='number';input.min=min;input.max=max;input.step=1;row.append(input);$('settings').append(row);controls.push({k,input,kind:'number'});input.addEventListener('change',()=>apply({...settings,[k]:input.value}));}
+  for(const [k,d] of Object.entries(C.SKILLS)){const row=el('label','setting');row.append(el('span','label',d.name));const input=el('input');input.type='checkbox';row.append(input);$('settings').append(row);controls.push({k,input,kind:'skill'});input.addEventListener('change',()=>apply({...settings,skills:{...settings.skills,[k]:input.checked}}));}
+  const potionRow=el('label','setting');potionRow.append(el('span','label','Автоматическое зелье маны'));const potion=el('input');potion.type='checkbox';potionRow.append(potion);$('settings').append(potionRow);controls.push({k:'potion',input:potion,kind:'flag'});potion.addEventListener('change',()=>apply({...settings,potion:potion.checked}));
+  function syncFields(){for(const {k,input,kind} of controls){if(kind==='number')input.value=settings[k];else input.checked=kind==='skill'?settings.skills[k]:settings[k];}}
+  syncFields();$('reset').addEventListener('click',()=>apply(C.DEFAULTS));$('toggle').addEventListener('click',()=>{if(controller.running)controller.stop();else controller.start($('dry').checked);render();});
+  $('fold').addEventListener('click',()=>{$('window').hidden=true;$('mini').hidden=false;});let miniDragged=false;$('mini').addEventListener('click',()=>{if(miniDragged){miniDragged=false;return;}$('mini').hidden=true;$('window').hidden=false;clampWindow();});
+  function clampWindow(){const r=host.getBoundingClientRect();if(r.right>innerWidth||r.bottom>innerHeight){host.style.right='auto';host.style.left=Math.max(0,Math.min(innerWidth-host.offsetWidth,r.left))+'px';host.style.top=Math.max(0,Math.min(innerHeight-40,r.top))+'px';}}
+  window.addEventListener('resize',clampWindow);const sizeObserver=new ResizeObserver(()=>{if(!$('window').hidden)clampWindow();});sizeObserver.observe($('window'));
+  // The panel is movable and does not forward UI keyboard/pointer events to the game.
+  const header=shadow.querySelector('.head');let drag=null;
+  header.addEventListener('pointerdown',e=>{if(e.target.closest('button'))return;const r=host.getBoundingClientRect();drag={dx:e.clientX-r.left,dy:e.clientY-r.top};header.setPointerCapture(e.pointerId);e.preventDefault();});
+  header.addEventListener('pointermove',e=>{if(!drag)return;host.style.right='auto';host.style.left=Math.max(0,Math.min(innerWidth-host.offsetWidth,e.clientX-drag.dx))+'px';host.style.top=Math.max(0,Math.min(innerHeight-40,e.clientY-drag.dy))+'px';});
+  header.addEventListener('pointerup',()=>drag=null);header.addEventListener('pointercancel',()=>drag=null);
+  const mini=$('mini');let miniDrag=null;mini.addEventListener('pointerdown',e=>{miniDragged=false;const r=host.getBoundingClientRect();miniDrag={x:e.clientX,y:e.clientY,dx:e.clientX-r.left,dy:e.clientY-r.top};mini.setPointerCapture(e.pointerId);});mini.addEventListener('pointermove',e=>{if(!miniDrag)return;if(Math.hypot(e.clientX-miniDrag.x,e.clientY-miniDrag.y)<4&&!miniDragged)return;miniDragged=true;host.style.right='auto';host.style.left=Math.max(0,Math.min(innerWidth-host.offsetWidth,e.clientX-miniDrag.dx))+'px';host.style.top=Math.max(0,Math.min(innerHeight-40,e.clientY-miniDrag.dy))+'px';});mini.addEventListener('pointerup',()=>miniDrag=null);mini.addEventListener('pointercancel',()=>miniDrag=null);
+  for(const event of ['keydown','keyup','keypress','mousedown','mouseup','click','dblclick','pointerdown','pointerup','wheel','contextmenu'])shadow.addEventListener(event,e=>e.stopPropagation());
+  const uiTimer=setInterval(render,250);
+  const dispose=()=>{clearInterval(uiTimer);sizeObserver.disconnect();window.removeEventListener('resize',clampWindow);controller.stop();host.remove();delete window.__BishopHelperPanel;};
+  window.__BishopHelperPanel={dispose,controller};
+  render();
+})();
