@@ -14,7 +14,7 @@
     balance: { id: 1335, name: 'Balance Life',        mp: 123, power: 0,    heal: 0,   time: 3129, ore: 0, group: true },
     bene:    { id: 1271, name: 'Benediction',         mp: 214, power: 0,    heal: 0,   time: 4381, ore: 0, group: true }
   });
-  const DEFAULTS = Object.freeze({ start: 80, finish: 95, emergency: 40, restoreDeficit: 30,
+  const DEFAULTS = Object.freeze({ start: 80, finish: 95, emergency: 65, restoreDeficit: 30,
     groupStart: 80, groupMin: 2, balanceCritical: 30, balanceSafe: 45, beneCritical: 25,
     potionMp: 60, singleRange: 600, groupRange: 740,
     skills: Object.freeze(Object.fromEntries(Object.keys(SKILLS).map(k => [k,true]))), potion: true });
@@ -50,7 +50,7 @@
       if (!alive(p)) continue;
       const h = pct(p.hp,p.maxHp);
       if (h >= c.finish) continue;
-      if (active.has(p.id) || h < c.start) next.add(p.id);
+      if (active.has(p.id) || h <= c.start) next.add(p.id);
     }
     return next;
   }
@@ -63,8 +63,8 @@
     const groupAll = group.filter(p=>inRange(p,c.groupRange));
     const single = group.filter(p=>inRange(p,c.singleRange) && !settling.has(p.id));
     const groupReady = groupAll.every(p=>!settling.has(p.id));
-    const groupCare = groupAll.filter(p=>need(p) || hpct(p)<c.groupStart);
-    const urgent = p => hpct(p) < c.emergency;
+    const groupCare = groupAll.filter(p=>need(p) || hpct(p)<=c.groupStart);
+    const urgent = p => hpct(p) <= c.emergency;
     const ranked = [...single].sort((a,b)=>hpct(a)-hpct(b) || (b.lossRate||0)-(a.lossRate||0) || Number(b.self)-Number(a.self));
     const candidate = ranked.find(need);
     const data = k => s.skills[k];

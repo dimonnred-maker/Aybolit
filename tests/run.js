@@ -13,19 +13,19 @@ function snapshot(group=[person(1,5000),person(2,5000)],extra={}){
 function decide(s,active=new Set(),c=conf){const a=C.updateActive(s.group,active,c);return C.choose(s,a,c);}
 function fake(initial){let t=0,s=initial;const requests=[];const a={capture:()=>s,select:(_s,id)=>requests.push(['target',id]),cast:(_s,id)=>requests.push(['cast',id]),drink:()=>requests.push(['potion']),enableShots:(s)=>requests.push(['autoShot',s.shots.itemId,true])};const ctrl=new Controller(a,conf,()=>t);return {ctrl,requests,s,step(ms=50){t+=ms;ctrl.tick();},replace(group){s.group=group;s.self=group[0];},now:()=>t};}
 
-test('No healing at 80% or above prior to activation',()=>assert.equal(decide(snapshot([person(1,5000),person(2,4000)])),null));
-test('Start below 80%, keep healing through 89%, stop at 95%',()=>{
- let a=C.updateActive([person(1,5000),person(2,3750)],new Set(),conf);assert(a.has(2));
+test('No healing above 80% prior to activation',()=>assert.equal(decide(snapshot([person(1,5000),person(2,4001)])),null));
+test('Start at or below 80%, keep healing through 89%, stop at 95%',()=>{
+ let a=C.updateActive([person(1,5000),person(2,4000)],new Set(),conf);assert(a.has(2));
  let s=snapshot([person(1,5000),person(2,4450)]);assert.equal(decide(s,a).key,'major');
  a=C.updateActive([person(1,5000),person(2,4750)],a,conf);assert(!a.has(2));assert.equal(decide(snapshot([person(1,5000),person(2,4750)]),a),null);
 });
 test('Single urgent patient gets quick heal',()=>{let s=snapshot([person(1,4000),person(2,1700)]);assert.equal(decide(s).key,'battle');});
 test('Heals self if most injured',()=>{let s=snapshot([person(1,3000),person(2,5000)]);assert.equal(decide(s).targetId,1);});
-test('Major group on two wounded patients',()=>{let s=snapshot([person(1,3000),person(2,3000)]);assert.equal(decide(s).key,'group');});
-test('Mass healing includes bishop and ignores out-of-range members',()=>{let s=snapshot([person(1,3000),person(2,3000,5000,{distance:741}),person(3,3000,5000,{distance:730})]);let a=decide(s);assert.equal(a.key,'group');assert.deepEqual(a.affected,[1,3]);});
-test('Restore advantageous for large HP tank',()=>{let s=snapshot([person(1,5000),person(2,7000,12000)]);assert.equal(decide(s).key,'restore');});
-test('Restore not preferred if cooling down',()=>{let s=snapshot([person(1,5000),person(2,7000,12000)]);s.skills.restore.ready=false;assert.equal(decide(s).key,'major');});
-test('Restore not chosen if projected damage dangerous',()=>{let s=snapshot([person(1,5000),person(2,7000,12000,{lossRate:1000})]);assert.equal(decide(s).key,'major');});
+test('Major group on two wounded patients',()=>{let s=snapshot([person(1,4000),person(2,4000)]);assert.equal(decide(s).key,'group');});
+test('Mass healing includes bishop and ignores out-of-range members',()=>{let s=snapshot([person(1,4000),person(2,4000,5000,{distance:741}),person(3,4000,5000,{distance:730})]);let a=decide(s);assert.equal(a.key,'group');assert.deepEqual(a.affected,[1,3]);});
+test('Restore advantageous for large HP tank',()=>{let s=snapshot([person(1,5000),person(2,8100,12000)]);assert.equal(decide(s).key,'restore');});
+test('Restore not preferred if cooling down',()=>{let s=snapshot([person(1,5000),person(2,8100,12000)]);s.skills.restore.ready=false;assert.equal(decide(s).key,'major');});
+test('Restore not chosen if projected damage dangerous',()=>{let s=snapshot([person(1,5000),person(2,8100,12000,{lossRate:1000})]);assert.equal(decide(s).key,'major');});
 test('Weighted Balance Life only when safe',()=>{let s=snapshot([person(1,5000),person(2,1000)]);assert.equal(decide(s).key,'balance');s=snapshot([person(1,2000),person(2,500)]);assert.equal(decide(s).key,'battle');});
 test('Benediction in group emergency at low MP, not at exactly 25%',()=>{let s=snapshot([person(1,2000,5000,{mp:500,maxMp:4000}),person(2,1000)]);assert.equal(decide(s).key,'bene');s.self.mp=1000;assert.notEqual(decide(s).key,'bene');});
 test('No ore uses Greater Battle Heal instead',()=>{let s=snapshot([person(1,5000),person(2,3500)],{ore:0});assert.equal(decide(s).key,'battle');});
@@ -36,7 +36,7 @@ test('Item reuse based on receivedAt, old record expires',()=>{let m=new Map([[9
 test('No cast before target confirmation; single request per phase',()=>{let f=fake(snapshot([person(1,5000),person(2,3500)],{target:0}));assert(f.ctrl.start(false,false));f.step();f.step();assert.deepEqual(f.requests,[['target',2]]);f.s.target=2;f.step();f.step();assert.deepEqual(f.requests,[['target',2],['cast',1401]]);});
 test('End of gauge immediately enables another injured target without fixed delay',()=>{let f=fake(snapshot([person(1,5000),person(2,3500),person(3,5000)]));f.ctrl.start(false,false);f.step();f.s.cast=3000;f.s.castStart=100;f.step();f.s.group[2].hp=1600;f.step();assert.equal(f.requests.length,1);f.s.cast=0;f.step();assert.deepEqual(f.requests,[['cast',1401],['target',3]]);});
 test('Lagging health update does not trigger redundant cast',()=>{let f=fake(snapshot([person(1,5000),person(2,3900)]));f.ctrl.start(false,false);f.step();f.s.cast=3000;f.s.castStart=100;f.step();f.s.cast=0;f.step();assert.equal(f.requests.length,1);f.s.group[1].hp=4888;f.step();assert.equal(f.requests.length,1);assert(!f.ctrl.active.has(2));});
-test('Continues after HP update above 80 but below 95',()=>{let f=fake(snapshot([person(1,5000),person(2,3200)]));f.ctrl.start(false,false);f.step();f.s.cast=3000;f.s.castStart=100;f.step();f.s.cast=0;f.step();f.s.group[1].hp=4188;f.step();assert.deepEqual(f.requests,[['cast',1401],['cast',1401]]);});
+test('Continues after HP update above 80 but below 95',()=>{let f=fake(snapshot([person(1,5000),person(2,3400)]));f.ctrl.start(false,false);f.step();f.s.cast=3000;f.s.castStart=100;f.step();f.s.cast=0;f.step();f.s.group[1].hp=4188;f.step();assert.deepEqual(f.requests,[['cast',1401],['cast',1401]]);});
 test('Potion request once, no spam before confirmation',()=>{let f=fake(snapshot([person(1,5000,5000,{mp:2000})]));f.ctrl.start(false,false);f.step();f.step();f.step();assert.deepEqual(f.requests,[['potion']]);f.s.potions=9;f.s.potionCooldown=20000;f.s.potionReceived=200;f.step();assert.equal(f.requests.length,1);});
 test('No potion during an ongoing cast; stop on death',()=>{let f=fake(snapshot([person(1,5000,5000,{mp:2000})],{cast:1000}));f.ctrl.start(false,false);f.step();assert.equal(f.requests.length,0);f.s.self.hp=0;f.step();assert(!f.ctrl.running);});
 test('Dry run never sends game actions',()=>{let f=fake(snapshot([person(1,5000,5000,{mp:2000}),person(2,3000)]));f.ctrl.start(true,false);f.step();assert.equal(f.requests.length,0);assert.match(f.ctrl.status,/Симуляция/);});
@@ -101,5 +101,15 @@ test('Current cast defers enabling auto-shot, then new weapon grade selects new 
  const f=fake(snapshot(undefined,{shots:inactiveShot(),cast:500}));f.ctrl.start(false,false);f.step();assert.equal(f.requests.length,0);f.s.cast=0;f.step();assert.deepEqual(f.requests,[['autoShot',3951,true]]);
  f.s.shots=inactiveShot({grade:'S',itemId:3952});f.step();assert.deepEqual(f.requests,[['autoShot',3951,true],['autoShot',3952,true]]);
  f.ctrl.stop();f.step();assert.equal(f.requests.length,2);
+});
+test('Major at exactly 80%, battle at exactly 65%, major just above 65%',()=>{
+  assert.equal(decide(snapshot([person(1,5000),person(2,4000)])).key,'major');
+  assert.equal(decide(snapshot([person(1,5000),person(2,3250)])).key,'battle');
+  assert.equal(decide(snapshot([person(1,5000),person(2,3251)])).key,'major');
+});
+test('Group at exactly 80% for two, not one, urgent single gets priority',()=>{
+  assert.equal(decide(snapshot([person(1,4000),person(2,4000)])).key,'group');
+  assert.equal(decide(snapshot([person(1,4001),person(2,4000)])).key,'major');
+  assert.equal(decide(snapshot([person(1,4000),person(2,3250)])).key,'battle');
 });
 console.log(`\n${passed} checks passed`);

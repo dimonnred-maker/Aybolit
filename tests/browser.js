@@ -31,13 +31,13 @@ const fs=require('node:fs');const os=require('node:os');const path=require('node
  assert.equal(await panel.locator('#mpbar').count(),0);
  assert.equal(await panel.locator('#reference').evaluate(el=>el.open),false);
  assert.equal(await panel.locator('#healingSettings').evaluate(el=>el.open),false);
- await panel.getByText('Справочная информация',{exact:true}).click();
+ await panel.getByText('Необходимые требования',{exact:true}).click();
  assert.equal(await panel.locator('#skills li').count(),6);
  assert.match(await panel.locator('#reference').textContent(),/Превосходное зелье маны/);
  assert.match(await panel.locator('#reference').textContent(),/Blessed Spiritshot/);
  assert.match(await panel.locator('#reference').textContent(),/Мин. уровень: 40/);
  assert.doesNotMatch(await panel.locator('#reference').textContent(),/1 Ore|4 Ore|Откат|Готов/);
- await panel.getByText('Справочная информация',{exact:true}).click();
+ await panel.getByText('Необходимые требования',{exact:true}).click();
  await panel.locator('#dry').check();await panel.getByRole('button',{name:'Включить'}).click();await page.waitForTimeout(300);
  assert.match(await panel.locator('#status').textContent(),/Симуляция/);assert.deepEqual(await page.evaluate(()=>window.mockCalls),[]);
  await panel.getByRole('button',{name:'Выключить'}).click();await panel.locator('#dry').uncheck();

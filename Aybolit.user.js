@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Aybolit
 // @namespace    https://github.com/dimonnred-maker/Aybolit
-// @version      0.1.3
+// @version      0.1.4
 // @description  Помощник бишопа L2W.io: автохил группы и зелье маны
 // @match        https://l2w.io/*
 // @match        https://*.l2w.io/*
@@ -60,7 +60,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
 /* Tampermonkey entry; downloaded code runs in the game page, not the GM sandbox. */
 (async()=>{
   'use strict';
-  const installed='0.1.3';
+  const installed='0.1.4';
   const page=typeof unsafeWindow==='undefined'?window:unsafeWindow;
   if(page.__AybolitBooting||page.__BishopHelperPanel)return;
   page.__AybolitBooting=true;
@@ -83,7 +83,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
     balance: { id: 1335, name: 'Balance Life',        mp: 123, power: 0,    heal: 0,   time: 3129, ore: 0, group: true },
     bene:    { id: 1271, name: 'Benediction',         mp: 214, power: 0,    heal: 0,   time: 4381, ore: 0, group: true }
   });
-  const DEFAULTS = Object.freeze({ start: 80, finish: 95, emergency: 40, restoreDeficit: 30,
+  const DEFAULTS = Object.freeze({ start: 80, finish: 95, emergency: 65, restoreDeficit: 30,
     groupStart: 80, groupMin: 2, balanceCritical: 30, balanceSafe: 45, beneCritical: 25,
     potionMp: 60, singleRange: 600, groupRange: 740,
     skills: Object.freeze(Object.fromEntries(Object.keys(SKILLS).map(k => [k,true]))), potion: true });
@@ -119,7 +119,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
       if (!alive(p)) continue;
       const h = pct(p.hp,p.maxHp);
       if (h >= c.finish) continue;
-      if (active.has(p.id) || h < c.start) next.add(p.id);
+      if (active.has(p.id) || h <= c.start) next.add(p.id);
     }
     return next;
   }
@@ -132,8 +132,8 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
     const groupAll = group.filter(p=>inRange(p,c.groupRange));
     const single = group.filter(p=>inRange(p,c.singleRange) && !settling.has(p.id));
     const groupReady = groupAll.every(p=>!settling.has(p.id));
-    const groupCare = groupAll.filter(p=>need(p) || hpct(p)<c.groupStart);
-    const urgent = p => hpct(p) < c.emergency;
+    const groupCare = groupAll.filter(p=>need(p) || hpct(p)<=c.groupStart);
+    const urgent = p => hpct(p) <= c.emergency;
     const ranked = [...single].sort((a,b)=>hpct(a)-hpct(b) || (b.lossRate||0)-(a.lossRate||0) || Number(b.self)-Number(a.self));
     const candidate = ranked.find(need);
     const data = k => s.skills[k];
@@ -478,7 +478,13 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
   if(OLD?.dispose)OLD.dispose();
   const KEY='bishop-helper-v01-settings';
   let settings;
-  try { settings=C.config(JSON.parse(localStorage.getItem(KEY)||'{}')); } catch {settings=C.config();}
+  try {
+    const raw=JSON.parse(localStorage.getItem(KEY)||'{}')||{};
+    if(raw.thresholds014!==true){
+      settings=C.config({...raw,start:80,emergency:65,groupStart:80,groupMin:2});
+      try{localStorage.setItem(KEY,JSON.stringify({...settings,thresholds014:true}));}catch{}
+    }else settings=C.config(raw);
+  } catch {settings=C.config();}
   const controller=new Client.Controller(new Client.Adapter(),settings);
   const host=document.createElement('div');host.id='bishop-helper-v01';
   Object.assign(host.style,{position:'fixed',top:'78px',right:'18px',zIndex:'2147483600',width:'max-content',maxWidth:'calc(100vw - 8px)'});
@@ -496,12 +502,12 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
     .actions{display:flex;margin:9px 0}.actions button{width:100%}.actions button{border-radius:7px;padding:8px 6px;font-weight:750;border:1px solid #51685b;background:#2c3b32}.actions .start{background:#70d69b;border-color:#70d69b;color:#10271b}.actions .stop{background:#a54141;border-color:#b85757;color:#fff}
     .quiet{color:#9eaea3;font-size:11px}
     details{border-top:1px solid #324339;margin-top:10px;padding-top:8px}summary{cursor:pointer;color:#cce0d1;font-weight:650;user-select:none}.settings{padding-top:7px;display:grid;gap:6px}.setting{display:flex;justify-content:space-between;align-items:center;gap:7px;min-height:25px;font-size:11px}.setting input[type=number]{width:60px;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px;text-align:right}.setting input[type=checkbox]{accent-color:#70d69b;width:15px;height:15px;margin:0}.setting small{color:#9aac9f}.setting .label{flex:1}.reset{font-size:11px;background:#223229;border:1px solid #43584a;border-radius:5px;padding:6px}.foot{font-size:10px;color:#9bad9f;margin-top:8px}.check{display:flex;align-items:center;gap:6px;font-size:11px;color:#b8c9bc}.check input{accent-color:#70d69b;margin:0}.warning{color:#e3ba76}
-    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.3 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
+    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.4 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
     <div class="body" id="body"><div class="status"><span class="dot" id="dot"></span><span id="status">Ожидаем клиент</span></div>
     <div class="actions"><button class="start" id="toggle">Включить</button></div>
     <label class="check"><input type="checkbox" id="dry">Тест без применения скиллов и зелий</label>
     <div class="warning quiet" id="shotWarning" style="margin-top:5px" hidden></div>
-    <details id="reference"><summary>Справочная информация</summary><div class="reference">
+    <details id="reference"><summary>Необходимые требования</summary><div class="reference">
     <p class="spell-name"><strong>Заклинания</strong></p><ul class="spell-name" id="skills"></ul>
     <p class="resource-name"><strong>Ресурсы</strong></p><ul class="resource-name"><li>Превосходное зелье маны</li><li>Spirit Ore</li><li>Blessed Spiritshot</li></ul>
     <div class="req">Мин. уровень: 40 · полный набор: 76</div>
@@ -523,7 +529,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
     $('visibility').hidden=!document.hidden||!controller.running;
     $('visibility').textContent=document.hidden?'Фоновая вкладка: браузер может замедлять таймеры.':'';
   }
-  function persist(){try{localStorage.setItem(KEY,JSON.stringify(settings));}catch{/* preferences are optional */}}
+  function persist(){try{localStorage.setItem(KEY,JSON.stringify({...settings,thresholds014:true}));}catch{/* preferences are optional */}}
   const fields=[['start','Major Heal: начало (%)',1,100],['finish','Окончание лечения (%)',1,100],['emergency','Battle Heal: крит. HP (%)',1,100],
     ['restoreDeficit','Restore Life: дефицит HP (%)',30,99],['groupStart','Group Heal: начало (%)',1,100],['groupMin','Group Heal: мин. раненых',2,9],
     ['balanceCritical','Balance Life: крит. HP (%)',1,100],['balanceSafe','Balance Life: безопасный HP (%)',1,100],['beneCritical','Benediction: крит. HP (%)',1,100],['potionMp','Зелье при MP ≤ (%)',1,100],
