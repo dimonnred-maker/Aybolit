@@ -66,10 +66,25 @@ PASS Interrupted Prayer never schedules 19 minute delay; no cooldown-only succes
 PASS Cure uses same target confirmation and gauge; no second action until cast ends; late removal accepted
 PASS Vitalize as useful HP heal remains available after removal attempts exhausted
 PASS Restore Life 30–40 inclusive selection and prior custom settings preserved
+PASS 0.1.8 optional features are off by default and persisted strictly as booleans
+PASS Follow starts once, waits at leader, no duplicate after movement, heal or self-target
+PASS Follow defers to Prayer, healing and healing cast; native movement is not stopped during spells
+PASS Follow off, dry run, outside party, self leader, invisible leader and teleport loading have no start commands
+PASS Leader change suspends without switching; new checkbox cycle starts new leader only explicitly
+PASS Teleport generation invalidates Follow ownership; no automatic recovery or movement after teleport
+PASS Follow disable while a spell is casting stops only after gauge clears, exactly once
+PASS Stopping Aybolit mid-cast queues one cancellation; no commands until safe cast boundary
+PASS Deferred cancellation does not move a new character, new zone or dead bishop
+PASS Existing native follow is adopted without redundant clicks and stopped on explicit disable
+PASS Physical hit alert immediate, rate-limited to 10 seconds, no timer-only repeat, fresh attack after quiet
+PASS Alert while casting; no alert for other target, solo, stale hit, death or dry run
+PASS Attack hook toggles cleanly, chat exception never stops healing, stale callback invalidated
+PASS Real adapter: exact native Follow pair and 30-unit cancellation, valid identity and live actors
+PASS Real hit hook: original this/result/error preserved, misses, zero, solo and other victims ignored, prototype restored
 
-68 checks passed
+83 checks passed
 PASS compact panel, static reference, collapsed sections, controls, saved settings and safe reload (DOM mock)
-PASS actual 0.1.7 payload: SHA-256 and 0.1.6 -> 0.1.7 startup update
+PASS actual 0.1.8 payload: SHA-256 and 0.1.7 -> 0.1.8 startup update
 PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures
 Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.
 Chromium integration: not run; Chromium executable absent (launcher reports not found).

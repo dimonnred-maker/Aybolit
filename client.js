@@ -57,6 +57,25 @@
     if (!a || !b || ![a.x,a.y,a.z,b.x,b.y,b.z].every(finite)) return null;
     return Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
   }
+  const ATTACK_MESSAGE='=====МЕНЯ БЬЮТ=====';
+  const ALERT_INTERVAL=10000, ALERT_MAX_AGE=1000, FOLLOW_STOP_TIMEOUT=30000;
+  function inParty(n,id){
+    const members=n?.community?.partyMembers;
+    return members instanceof Map && [...members.values()].some(p=>p?.objectId>0&&p.objectId!==id);
+  }
+  function followState(n,me){
+    const leaderId=n.community?.partyLeaderId, self=n.actors?.objects?.get?.(me.objectId);
+    const leader=n.actors?.objects?.get?.(leaderId), member=n.community?.partyMembers?.get?.(leaderId);
+    const state=self?.actor?.movementComponent?.actorState;
+    const pos=n.deps?.render?.player?.position;
+    const teleporting=Boolean(n.movement?.teleportPending||n.movement?.teleportLoading||n.actors?.teleportInfoPending);
+    return {leaderId:Number.isInteger(leaderId)&&leaderId>0?leaderId:null,
+      generation:n.actors?.teleportGeneration??null,teleporting,
+      leaderAvailable:leaderId!==me.objectId&&Boolean(member&&member.curHp>0&&leader?.objectId===leaderId&&leader.isRemoved===false&&!leader.isDead&&leader.actor),
+      followingLeader:Boolean(leader?.actor&&state?.desired?.actor===leader.actor),
+      desiredActor:state?.desired?.actor??null,locomotion:state?.locomotion===true,
+      positionValid:!!pos&&[pos.x,pos.y,pos.z].every(finite)};
+  }
   class Adapter {
     constructor(getGame = ()=>globalThis.renderManager?.manGame, now=nowDefault) { this.getGame=getGame; this.now=now; }
     identity() {
@@ -120,13 +139,68 @@
       }
       const inv=n.items.inventory, pot=[...inv.values()].find(i=>i.itemId===ITEMS.mana && i.count>0);
       const pc=n.items.sharedItemReuse.get(ITEMS.mana);
-      return {game:g,network:n, self:group[0],group,skills,cast,castStart:gauge?.startedAt??null,target:n.getTargetId(),
+      return {game:g,network:n, self:group[0],group,skills,inParty:inParty(n,me.objectId),follow:followState(n,me),cast,castStart:gauge?.startedAt??null,target:n.getTargetId(),
         castSpd:me.castSpd, shots:blessedShotState(n,strings), ore:itemCount(inv,ITEMS.ore), potions:itemCount(inv,ITEMS.mana), holyWater:itemCount(inv,ITEMS.holyWater),
         potionObjectId:pot?.objectId??null,potionCooldown:itemCooldown(n.items.sharedItemReuse,ITEMS.mana,this.now()),potionReceived:pc?.receivedAt??null};
     }
     select(s,id) { s.network.requestPartyMemberAction(id,false,false); }
     cast(s,id) { s.network.combat.useSkill(id); }
     drink(s) { s.network.useItem(s.potionObjectId); }
+    startFollow(s,id) {
+      // Exactly the two native clicks confirmed in the live client.
+      const n=s.network, current=this.identity(), me=n.actors?.userInfo;
+      if(current.network!==n||current.character!==s.self.id||!n.actors.inWorld||!me||me.curHp<=0||me.isAlikeDead||me.isDead)return false;
+      const f=followState(n,me);
+      if(!inParty(n,me.objectId)||f.teleporting||f.generation!==s.follow.generation||f.leaderId!==id||!f.leaderAvailable||!f.positionValid)return false;
+      n.requestPartyMemberAction(id,false,false);
+      n.requestPartyMemberAction(id,false,false);
+      return true;
+    }
+    cancelFollow(s,id) {
+      const n=s.network, current=this.identity(), me=n.actors?.userInfo;
+      if(current.network!==n||current.character!==s.self.id||!n.actors.inWorld||!me||me.curHp<=0||me.isAlikeDead||me.isDead)return false;
+      const f=followState(n,me);
+      if(f.teleporting||f.generation!==s.follow.generation||!f.positionValid)return false;
+      const previous=n.actors.objects?.get?.(id)?.actor;
+      // Do not interrupt a different manually selected follow or ground movement.
+      if(f.desiredActor&&f.desiredActor!==previous||!f.desiredActor&&f.locomotion)return true;
+      const p=n.deps.render.player.position, from={x:p.x,y:p.y,z:p.z};
+      const g=n.session?.game;
+      if(typeof g?.moveBackwardToLocation!=='function')return false;
+      // A zero-distance move and Cancel Target do NOT stop server-side Follow.
+      g.moveBackwardToLocation({...from,x:from.x+30},from);
+      return true;
+    }
+    observeHits(n,notify) {
+      const combat=n?.combat, original=combat?.readAttackHit;
+      if(typeof original!=='function')return null;
+      const own=Object.getOwnPropertyDescriptor(combat,'readAttackHit');
+      const wrapper=function(...args){
+        // Keep the original result, arguments, this, and error semantics.
+        const hit=original.apply(this,args);
+        try{
+          const id=n.actors?.userId, me=n.actors?.userInfo;
+          if(n.actors?.inWorld&&me?.objectId===id&&me.curHp>0&&!me.isDead&&!me.isAlikeDead&&inParty(n,id)&&
+             hit?.targetObjectId===id&&!hit.isMiss&&finite(hit.damage)&&hit.damage>0)notify(id);
+        }catch{/* An optional notification must never break client combat. */}
+        return hit;
+      };
+      try{combat.readAttackHit=wrapper;}catch{return null;}
+      if(combat.readAttackHit!==wrapper)return null;
+      return ()=>{
+        // Respect other wrappers installed after ours. The controller also
+        // invalidates its callback, even when a later wrapper retains ours.
+        if(combat.readAttackHit!==wrapper)return;
+        if(own)Object.defineProperty(combat,'readAttackHit',own);
+        else delete combat.readAttackHit;
+      };
+    }
+    sendAttackAlert(s) {
+      const n=s.network, current=this.identity(), me=n.actors?.userInfo, g=n.session?.game;
+      if(current.network!==n||current.character!==s.self.id||!n.actors?.inWorld||!me||me.curHp<=0||me.isDead||me.isAlikeDead||!inParty(n,me.objectId)||typeof g?.requestL2wChannelSay!=='function')return false;
+      g.requestL2wChannelSay(4,ATTACK_MESSAGE,0);
+      return true;
+    }
     enableShots(s) {
       // The client shortcut handler calls this exact method with item ID and a boolean.
       // Set true explicitly, never toggle off. No inventory slot or shortcut is required.
@@ -141,14 +215,22 @@
       this.cycleHadCare=false;this.groupContinuing=false;
       this.effects=new C.Effects();this.prayerDue=0;
       this.running=false;this.dry=false;this.active=new Set();this.settling=new Map();this.blocked=new Map();this.loss=new Map();
+      this.followRun=null;this.followStop=null;this.followStopTimer=null;this.autoTimer=true;
+      this.hitCleanup=null;this.hitToken=null;this.hitPending=null;this.lastHit=-Infinity;this.lastAlert=-Infinity;
       this.pending=null;this.last=null;this.shotRequests=new Map();this.shotNotice='';this.logs=[];this.status='Остановлен';this.timer=null;this.errors=0;
     }
     log(line) { this.logs.unshift({time:new Date().toLocaleTimeString('ru-RU'),line}); if(this.logs.length>35)this.logs.length=35; }
     setConfig(settings) {
-      this.settings=C.config(settings);
+      const old=this.settings;this.settings=C.config(settings);
       // Changing an unrelated setting must not select new thresholds mid-cycle.
       this.config=C.cycleConfig(this.settings,this.rng,this.config,[]);
       this.config.groupContinuing=this.groupContinuing;
+      if(!this.running||this.dry)return;
+      if(old.followLeader!==this.settings.followLeader){
+        if(this.settings.followLeader){this.clearFollowStop();this.followRun=null;}
+        else this.requestFollowStop();
+      }
+      if(old.attackAlert!==this.settings.attackAlert)this.syncHitHook();
     }
     nextHealthCycle(){
       this.config=C.cycleConfig(this.settings,this.rng,this.config,C.RANGE_KEYS.filter(k=>k!=='potionMp'));
@@ -164,15 +246,112 @@
       try { s=this.adapter.capture(); } catch(e) { this.status='Ошибка чтения клиента';this.log(String(e));return false; }
       if (!s || !C.alive(s.self)) { this.status='Войди живым персонажем в игру';return false; }
       if (!Object.values(s.skills).some(d=>d.level>0)) { this.status='Лечащие скиллы не найдены';return false; }
+      if(this.settings.followLeader||dry)this.clearFollowStop();
+      else {clearInterval(this.followStopTimer);this.followStopTimer=null;}
+      this.followRun=null;this.autoTimer=autoTimer;
       this.config=C.cycleConfig(this.settings,this.rng);this.cycleHadCare=false;this.groupContinuing=false;
       this.effects=new C.Effects();this.prayerDue=0;this.running=true;this.dry=dry;this.game=s.game;this.network=s.network;this.character=s.self.id;this.active=new Set();this.loss.clear();this.blocked.clear();this.settling.clear();this.pending=null;this.errors=0;this.last=s;this.shotRequests.clear();this.shotNotice='';
       this.log(dry?'Симуляция: команды не отправляются':'Лечение включено');
       this.status=dry?'Симуляция':'Активен';
+      this.syncHitHook();
       if(autoTimer)this.timer=setInterval(()=>this.tick(),POLL);
       return true;
     }
     stop(reason='Остановлен') {
-      clearInterval(this.timer);this.timer=null;this.running=false;this.pending=null;this.settling.clear();this.active.clear();this.blocked.clear();this.status=reason;this.log(reason);
+      const wasRunning=this.running;
+      clearInterval(this.timer);this.timer=null;this.running=false;
+      this.detachHitHook();
+      if(wasRunning&&!this.dry)this.requestFollowStop();
+      this.pending=null;this.settling.clear();this.active.clear();this.blocked.clear();this.status=reason;this.log(reason);
+      if(this.followStop&&this.autoTimer&&!this.followStopTimer)this.followStopTimer=setInterval(()=>this.drainFollowStop(),POLL);
+    }
+    detachHitHook(){
+      this.hitToken=null;
+      try{this.hitCleanup?.();}catch{/* optional hook cleanup */}
+      this.hitCleanup=null;this.hitPending=null;this.lastHit=-Infinity;this.lastAlert=-Infinity;
+    }
+    syncHitHook(){
+      this.detachHitHook();
+      if(!this.running||this.dry||!this.settings.attackAlert||typeof this.adapter.observeHits!=='function')return;
+      const token={};this.hitToken=token;
+      try{
+        this.hitCleanup=this.adapter.observeHits(this.network,id=>{
+          if(this.hitToken!==token||!this.running||this.dry||!this.settings.attackAlert||id!==this.character)return;
+          const t=this.now();
+          this.lastHit=t;this.hitPending=t;
+        });
+      }catch{this.hitCleanup=null;}
+      if(!this.hitCleanup){this.hitToken=null;this.log('Оповещение: обработчик физических ударов недоступен');}
+    }
+    flushHit(s,t){
+      if(!this.settings.attackAlert||!s.inParty){this.hitPending=null;this.lastHit=-Infinity;this.lastAlert=-Infinity;return;}
+      if(t-this.lastHit>=ALERT_INTERVAL)this.lastHit=-Infinity;
+      if(this.hitPending===null)return;
+      const hit=this.hitPending;this.hitPending=null;
+      if(t-hit>ALERT_MAX_AGE||t-this.lastAlert<ALERT_INTERVAL)return;
+      // Rate-limit attempts as well as successful sends; a chat error never
+      // stalls the spell queue. No message is sent without a fresh hit.
+      this.lastAlert=t;
+      try{if(this.adapter.sendAttackAlert?.(s))this.log('Чат группы: '+ATTACK_MESSAGE);}catch{this.log('Оповещение: чат недоступен');}
+    }
+    clearFollowStop(){
+      clearInterval(this.followStopTimer);this.followStopTimer=null;this.followStop=null;
+    }
+    requestFollowStop(immediate=true){
+      const r=this.followRun;this.followRun=null;
+      if(!r?.owned||this.dry)return;
+      const t=this.now();
+      this.followStop={game:this.game,network:this.network,character:this.character,id:r.id,generation:r.generation,
+        notBefore:this.pending?.phase==='start'?this.pending.until:t,until:t+FOLLOW_STOP_TIMEOUT};
+      if(immediate)this.drainFollowStop();
+    }
+    drainFollowStop(snapshot){
+      const q=this.followStop;if(!q)return;
+      let s;try{s=snapshot??this.adapter.capture();}catch{this.clearFollowStop();return;}
+      const t=this.now();
+      // Never send a movement command in a different character/zone or while
+      // loading. A pending stop is deliberately not restored after teleport.
+      if(!s||s.game!==q.game||s.network!==q.network||s.self.id!==q.character||!C.alive(s.self)||!s.follow||
+         s.follow.teleporting||s.follow.generation!==q.generation){this.clearFollowStop();return;}
+      if(t>=q.until){this.clearFollowStop();this.log('Follow: остановка не подтверждена; остановись вручную');return;}
+      if(s.cast>0||t<q.notBefore||this.running&&this.pending)return;
+      this.clearFollowStop();
+      try{
+        if(this.adapter.cancelFollow?.(s,q.id)){this.log('Follow: остановка');return true;}
+        else this.log('Follow: остановись вручную');
+      }catch{this.log('Follow: остановись вручную');}
+    }
+    observeFollow(s){
+      if(!this.settings.followLeader||this.dry||!s.follow)return;
+      const f=s.follow;
+      if(!this.followRun)this.followRun={id:null,generation:f.generation,owned:false,requested:false,suspended:false};
+      const r=this.followRun;
+      if(r.suspended)return;
+      if(f.teleporting||r.generation!==f.generation){
+        r.suspended=true;r.owned=false;this.clearFollowStop();this.log('Follow: приостановлен (телепорт)');return;
+      }
+      if(r.id!==null&&(!s.inParty||f.leaderId!==r.id)){
+        this.requestFollowStop(false);
+        // Leader switching is deliberately not implemented. Re-enable the
+        // checkbox or restart the plugin to explicitly start a new session.
+        this.followRun={id:r.id,generation:r.generation,owned:false,requested:true,suspended:true};
+        this.log('Follow: приостановлен (лидер изменился)');return;
+      }
+      if(r.id===null&&s.inParty&&f.leaderId!==s.self.id&&f.leaderId>0)r.id=f.leaderId;
+    }
+    maybeFollow(s){
+      const r=this.followRun,f=s.follow;
+      if(!this.settings.followLeader||!r||r.suspended||r.requested||this.followStop||!s.inParty||!f?.leaderAvailable||
+         f.leaderId!==r.id||r.id===s.self.id||f.teleporting||f.generation!==r.generation||!f.positionValid||
+         this.pending||s.cast>0||s.self.magicBlocked||this.effects.for(s.self).some(e=>['paralysis','fear'].includes(e.category)))return false;
+      // A server-side Follow remains active when desired.actor becomes null.
+      // Issue the pair at most once per explicitly enabled session.
+      r.requested=true;
+      if(f.followingLeader){r.owned=true;return true;}
+      try{
+        if(this.adapter.startFollow?.(s,r.id)){r.owned=true;this.log('Follow: за лидером группы');return true;}
+      }catch{this.log('Follow: команда не отправлена');}
+      return false;
     }
     fail(action,reason) {
       this.log(reason); const t=this.now(); this.pending=null; if(action?.type!=='support')this.errors++;
@@ -205,7 +384,9 @@
         const id=this.adapter.identity?.();
         if(id && id.game===this.game && id.network===this.network && id.character===this.character){
           // Same character is temporarily unavailable (e.g. loading a new zone).
-          this.pending=null;this.settling.clear();this.loss.clear();this.status='Ожидаем загрузку клиента';
+          this.pending=null;this.settling.clear();this.loss.clear();this.hitPending=null;
+          if(this.followRun){this.followRun.suspended=true;this.followRun.owned=false;}
+          this.clearFollowStop();this.status='Ожидаем загрузку клиента';
           return;
         }
         this.stop('Остановлен: клиент или персонаж сменился');return;
@@ -235,6 +416,7 @@
         const a=choose();this.status=a?`Симуляция: ${SKILLS[a.key].name} — ${s.group.find(p=>p.id===a.targetId)?.name??a.reason}`:
           C.potionNeeded(s,this.config)?'Симуляция: зелье маны':'Симуляция: ожидание';return;
       }
+      this.flushHit(s,t);this.observeFollow(s);
       const q=this.pending;
       // Prime on startup/idle, even while the party is healthy. During an acknowledged
       // cast do not send unrelated commands. Auto shots never block a heal.
@@ -269,13 +451,16 @@
       }
       if(!this.running)return;
       if(s.cast>0){this.status='Идёт текущий каст';return;}
+      // An explicit stop takes effect at the first cast-safe boundary.
+      if(this.followStop&&this.drainFollowStop(s))return;
       const a=choose();
       // Never spend a potion before a selected Benediction in an emergency.
       if(a?.key!=='bene' && C.potionNeeded(s,this.config) && !this.blocked.has('potion') && s.potionObjectId){
         this.pending={phase:'potion',action:{type:'potion'},count:s.potions,received:s.potionReceived,until:t+POTION_TIMEOUT};
         this.adapter.drink(s);this.log('Запрос: Превосходное зелье маны');this.status='Используем зелье маны';return;
       }
-      if(!a){this.status=s.self.magicBlocked||this.effects.for(s.self).some(e=>['silence','doom','fear','paralysis'].includes(e.category))?'Магия недоступна: дебаф':this.settling.size?'Уточняем результат лечения':this.active.size?'Ожидание доступного хила':'Группа здорова';return;}
+      if(!a){if(this.maybeFollow(s)){this.status='Follow: за лидером группы';return;}
+        this.status=s.self.magicBlocked||this.effects.for(s.self).some(e=>['silence','doom','fear','paralysis'].includes(e.category))?'Магия недоступна: дебаф':this.settling.size?'Уточняем результат лечения':this.active.size?'Ожидание доступного хила':'Группа здорова';return;}
       if(a.targetId!==null && s.target!==a.targetId){
         this.pending={phase:'target',action:a,until:t+TARGET_TIMEOUT};this.adapter.select(s,a.targetId);this.status='Выбор цели';return;
       }

@@ -360,4 +360,138 @@ test('Restore Life 30–40 inclusive selection and prior custom settings preserv
  assert.equal(C.sampleThreshold(c,'restoreDeficit',()=>0),30);assert.equal(C.sampleThreshold(c,'restoreDeficit',()=>.9999),40);
  assert.equal(c.start,81);assert.equal(c.startMax,89);assert.equal(c.groupMin,3);
 });
+const followSnapshot=(extra={})=>snapshot(undefined,{inParty:true,follow:{leaderId:2,generation:1,leaderAvailable:true,followingLeader:false,desiredActor:null,locomotion:false,teleporting:false,positionValid:true},...extra});
+function supportFake(s,settings={}){
+  let t=0,hit=null;
+  const calls=[];
+  const opts=C.config({...conf,...settings});
+  const a={capture:()=>s,identity:()=>({game:s.game,network:s.network,character:s.self.id}),
+    select:(_,id)=>calls.push(['target',id]),cast:(_,id)=>calls.push(['cast',id]),
+    drink:()=>calls.push(['potion']),startFollow:(_,id)=>{calls.push(['follow',id]);return true;},
+    cancelFollow:(_,id)=>{calls.push(['stopFollow',id]);return true;},
+    observeHits:(_,fn)=>{calls.push(['hook']);hit=fn;return ()=>{calls.push(['unhook']);hit=null;};},
+    sendAttackAlert:()=>{calls.push(['chat',4,'=====МЕНЯ БЬЮТ=====',0]);return true;}};
+  const ctrl=new Controller(a,opts,()=>t,()=>0);
+  return {s,a,ctrl,calls,step(ms=50){t+=ms;ctrl.tick();},hit(id=s.self.id){hit?.(id);},advance(ms){t+=ms;},now:()=>t};
+}
+test('0.1.8 optional features are off by default and persisted strictly as booleans',()=>{
+ assert.equal(C.config().followLeader,false);assert.equal(C.config().attackAlert,false);
+ const c=C.config({followLeader:true,attackAlert:true,start:81,startMax:89,groupMin:3});
+ assert.equal(c.followLeader,true);assert.equal(c.attackAlert,true);assert.equal(c.start,81);assert.equal(c.groupMin,3);
+ assert.equal(C.config({followLeader:'true',attackAlert:1}).followLeader,false);assert.equal(C.config({attackAlert:1}).attackAlert,false);
+});
+test('Follow starts once, waits at leader, no duplicate after movement, heal or self-target',()=>{
+ const f=supportFake(followSnapshot(),{followLeader:true});f.ctrl.start(false,false);f.step();
+ assert.deepEqual(f.calls,[['follow',2]]);
+ f.s.follow.followingLeader=true;f.step();f.s.follow.followingLeader=false;f.step(10000);
+ f.s.group[1].hp=3500;f.step();assert.deepEqual(f.calls,[['follow',2],['cast',1401]]);
+ f.s.cast=3000;f.s.castStart=100;f.step();f.s.cast=0;f.s.group[1].hp=5000;f.step(3000);f.step(10000);
+ assert.deepEqual(f.calls,[['follow',2],['cast',1401]]);
+ f.ctrl.stop();assert.deepEqual(f.calls.at(-1),['stopFollow',2]);f.ctrl.stop();assert.equal(f.calls.filter(x=>x[0]==='stopFollow').length,1);
+});
+test('Follow defers to Prayer, healing and healing cast; native movement is not stopped during spells',()=>{
+ const f=supportFake(followSnapshot(),{followLeader:true});
+ f.s.skills.prayer.ready=true;f.ctrl.start(false,false);f.step();assert.deepEqual(f.calls,[['cast',1307]]);
+ f.s.cast=2500;f.s.castStart=100;f.step();f.step();assert.equal(f.calls.length,1);
+ f.s.cast=0;f.step(2500);assert.deepEqual(f.calls,[['cast',1307],['follow',2]]);
+});
+test('Follow off, dry run, outside party, self leader, invisible leader and teleport loading have no start commands',()=>{
+ for(const [extra,patch,dry,enabled] of [
+   [{}, {},false,false],[{}, {},true,true],[{inParty:false},{},false,true],
+   [{},{leaderId:1},false,true],[{},{leaderAvailable:false},false,true],[{},{teleporting:true},false,true]
+ ]){
+   const f=supportFake(followSnapshot(extra),{followLeader:enabled,attackAlert:true});Object.assign(f.s.follow,patch);
+   f.ctrl.start(dry,false);f.step();assert(!f.calls.some(x=>x[0]==='follow'));if(dry)assert.deepEqual(f.calls,[]);
+   f.ctrl.stop();
+ }
+});
+test('Leader change suspends without switching; new checkbox cycle starts new leader only explicitly',()=>{
+ const f=supportFake(followSnapshot(),{followLeader:true});f.ctrl.start(false,false);f.step();
+ f.s.follow.leaderId=3;f.step();f.step();
+ assert.deepEqual(f.calls,[['follow',2],['stopFollow',2]]);
+ f.ctrl.setConfig({...f.ctrl.settings,followLeader:false});f.ctrl.setConfig({...f.ctrl.settings,followLeader:true});
+ f.step();assert.deepEqual(f.calls.at(-1),['follow',3]);
+});
+test('Teleport generation invalidates Follow ownership; no automatic recovery or movement after teleport',()=>{
+ const f=supportFake(followSnapshot(),{followLeader:true});f.ctrl.start(false,false);f.step();
+ f.s.follow.generation=2;f.s.follow.teleporting=true;f.step();f.s.follow.teleporting=false;f.step(10000);
+ f.ctrl.stop();assert.deepEqual(f.calls,[['follow',2]]);
+});
+test('Follow disable while a spell is casting stops only after gauge clears, exactly once',()=>{
+ const f=supportFake(followSnapshot(),{followLeader:true});f.ctrl.start(false,false);f.step();
+ f.s.cast=2190;f.ctrl.setConfig({...f.ctrl.settings,followLeader:false});
+ f.step();assert.deepEqual(f.calls,[['follow',2]]);
+ f.s.cast=0;f.step(2190);f.step();assert.deepEqual(f.calls,[['follow',2],['stopFollow',2]]);
+});
+test('Stopping Aybolit mid-cast queues one cancellation; no commands until safe cast boundary',()=>{
+ const f=supportFake(followSnapshot(),{followLeader:true});f.ctrl.start(false,false);f.step();
+ f.s.cast=2190;f.ctrl.stop();assert(f.ctrl.followStop);assert.deepEqual(f.calls,[['follow',2]]);
+ f.ctrl.drainFollowStop();assert.equal(f.calls.length,1);f.advance(2200);f.s.cast=0;f.ctrl.drainFollowStop();f.ctrl.drainFollowStop();
+ assert.deepEqual(f.calls,[['follow',2],['stopFollow',2]]);
+});
+test('Deferred cancellation does not move a new character, new zone or dead bishop',()=>{
+ for(const change of [
+  s=>s.network={},s=>s.follow.generation=2,s=>s.self.hp=0,s=>s.follow.teleporting=true
+ ]){
+  const f=supportFake(followSnapshot(),{followLeader:true});f.ctrl.start(false,false);f.step();
+  f.s.cast=2190;f.ctrl.stop();change(f.s);f.advance(2200);f.s.cast=0;f.ctrl.drainFollowStop();
+  assert.deepEqual(f.calls,[['follow',2]]);assert.equal(f.ctrl.followStop,null);
+ }
+});
+test('Existing native follow is adopted without redundant clicks and stopped on explicit disable',()=>{
+ const s=followSnapshot();s.follow.followingLeader=true;
+ const f=supportFake(s,{followLeader:true});f.ctrl.start(false,false);f.step();
+ assert.equal(f.calls.length,0);f.ctrl.setConfig({...f.ctrl.settings,followLeader:false});
+ assert.deepEqual(f.calls,[['stopFollow',2]]);
+});
+test('Physical hit alert immediate, rate-limited to 10 seconds, no timer-only repeat, fresh attack after quiet',()=>{
+ const f=supportFake(followSnapshot(),{attackAlert:true});f.ctrl.start(false,false);assert.deepEqual(f.calls,[['hook']]);
+ f.hit();f.step();assert.deepEqual(f.calls.at(-1),['chat',4,'=====МЕНЯ БЬЮТ=====',0]);
+ f.hit();f.step(500);f.hit();f.step(9499); // stale queued event is dropped
+ assert.equal(f.calls.filter(x=>x[0]==='chat').length,1);
+ f.hit();f.step(1);assert.equal(f.calls.filter(x=>x[0]==='chat').length,2);
+ f.step(15000);assert.equal(f.calls.filter(x=>x[0]==='chat').length,2);
+ f.hit();f.step();assert.equal(f.calls.filter(x=>x[0]==='chat').length,3);
+ f.ctrl.stop();assert.deepEqual(f.calls.at(-1),['unhook']);f.hit();f.step();assert.equal(f.calls.filter(x=>x[0]==='chat').length,3);
+});
+test('Alert while casting; no alert for other target, solo, stale hit, death or dry run',()=>{
+ const f=supportFake(followSnapshot(),{attackAlert:true});f.ctrl.start(false,false);
+ f.hit(2);f.step();assert.equal(f.calls.length,1);
+ f.hit();f.s.cast=2500;f.step();assert.equal(f.calls.at(-1)[0],'chat');
+ f.s.inParty=false;f.hit();f.step(10001);assert.equal(f.calls.filter(x=>x[0]==='chat').length,1);
+ f.s.inParty=true;f.hit();f.s.self.hp=0;f.step();assert(!f.ctrl.running);assert.equal(f.calls.at(-1)[0],'unhook');
+ const dry=supportFake(followSnapshot(),{attackAlert:true});dry.ctrl.start(true,false);dry.hit();dry.step();assert.deepEqual(dry.calls,[]);
+});
+test('Attack hook toggles cleanly, chat exception never stops healing, stale callback invalidated',()=>{
+ const f=supportFake(followSnapshot(),{attackAlert:false});let callback;
+ f.a.observeHits=(_,fn)=>{callback=fn;return ()=>f.calls.push(['unhook']);};
+ f.a.sendAttackAlert=()=>{throw Error('chat unavailable');};
+ f.ctrl.start(false,false);f.ctrl.setConfig({...f.ctrl.settings,attackAlert:true});callback(1);
+ f.s.group[1].hp=3500;f.step();assert(f.ctrl.running);assert.deepEqual(f.calls,[['cast',1401]]);
+ f.ctrl.setConfig({...f.ctrl.settings,attackAlert:false});callback(1);assert.equal(f.ctrl.hitPending,null);f.ctrl.stop();
+});
+test('Real adapter: exact native Follow pair and 30-unit cancellation, valid identity and live actors',()=>{
+ const calls=[],leaderActor={},ownActor={movementComponent:{actorState:{desired:{actor:null},locomotion:false}}};
+ const me={objectId:1,curHp:100,curMp:100,maxHp:100,maxMp:100};
+ const n={actors:{inWorld:true,userInfo:me,userId:1,teleportGeneration:1,objects:new Map([[1,{actor:ownActor}],[2,{objectId:2,isRemoved:false,actor:leaderActor}]])},
+ community:{partyLeaderId:2,partyMembers:new Map([[2,{objectId:2,curHp:100}]])},deps:{render:{player:{position:{x:10,y:20,z:30}}}},
+ requestPartyMemberAction:(...args)=>calls.push(['action',...args]),session:{game:{moveBackwardToLocation:(...args)=>calls.push(['move',...args]),requestL2wChannelSay:(...args)=>calls.push(['chat',...args])}}};
+ const game={manNetwork:n},a=new Adapter(()=>game);
+ const s={network:n,game,self:{id:1},follow:{generation:1}};
+ assert(a.startFollow(s,2));assert.deepEqual(calls,[['action',2,false,false],['action',2,false,false]]);
+ assert(a.cancelFollow(s,2));assert.deepEqual(calls.at(-1),['move',{x:40,y:20,z:30},{x:10,y:20,z:30}]);
+ assert(a.sendAttackAlert(s));assert.deepEqual(calls.at(-1),['chat',4,'=====МЕНЯ БЬЮТ=====',0]);
+ n.actors.teleportGeneration=2;assert(!a.startFollow(s,2));assert(!a.cancelFollow(s,2));
+ n.community.partyMembers.clear();assert(!a.sendAttackAlert(s));
+});
+test('Real hit hook: original this/result/error preserved, misses, zero, solo and other victims ignored, prototype restored',()=>{
+ let seen=[],called=0;
+ const proto={readAttackHit(arg){assert.equal(this,combat);called++;if(arg==='error')throw Error('native');return arg;}};
+ const combat=Object.create(proto),n={combat,actors:{inWorld:true,userId:1,userInfo:{objectId:1,curHp:100}},community:{partyMembers:new Map([[2,{objectId:2}]])}};
+ const a=new Adapter(),restore=a.observeHits(n,id=>seen.push(id));
+ const valid={targetObjectId:1,damage:88,isMiss:false};assert.equal(combat.readAttackHit(valid),valid);
+ for(const hit of [{targetObjectId:2,damage:88,isMiss:false},{targetObjectId:1,damage:0,isMiss:false},{targetObjectId:1,damage:99,isMiss:true}])combat.readAttackHit(hit);
+ n.community.partyMembers.clear();combat.readAttackHit(valid);assert.throws(()=>combat.readAttackHit('error'),/native/);
+ assert.equal(called,6);assert.deepEqual(seen,[1]);restore();assert.equal(Object.hasOwn(combat,'readAttackHit'),false);assert.equal(combat.readAttackHit,proto.readAttackHit);
+});
 console.log(`\n${passed} checks passed`);

@@ -17,7 +17,7 @@ const fs=require('node:fs');const os=require('node:os');const path=require('node
     const tank={objectId:20,name:'Танк Test',curHp:3600,maxHp:6000,curMp:500,maxMp:1000};
     let target=20;window.mockCalls=[];
     const gui={knownSkills:new Map([[1401,11],[1218,33],[1402,5],[1258,4],[1335,1],[1271,1]]),skillCoolTimes:new Map(),gauges:new Map(),deps:{clock:{getCurrentTime:()=>performance.now()}}};
-    const n={actors:{userInfo:me,inWorld:true,objects:new Map([[20,{objectId:20,isRemoved:false,position:{x:300,y:0,z:0}}]])},community:{partyMembers:new Map([[20,tank]]),partyPositions:new Map([[20,{x:9000,y:0,z:0}]])},items:{inventory:new Map([[99,{itemId:9681,objectId:99,count:7}],[100,{itemId:3031,count:50}],[101,{itemId:8874,count:30}]]),sharedItemReuse:new Map(),skills:new Map([...gui.knownSkills].map(([id,level])=>[id,{id,level,isPassive:false}]))},combat:{useSkill(id){mockCalls.push(['cast',id]);gui.gauges.set(0,{remaining:120,startedAt:performance.now()});setTimeout(()=>{gui.gauges.delete(0);setTimeout(()=>tank.curHp=Math.min(6000,tank.curHp+2000),40);},120);}},getTargetId:()=>target,requestPartyMemberAction(id){mockCalls.push(['target',id]);target=id;},useItem(id){mockCalls.push(['item',id]);},ui:{getStrings:()=>({skillInfos:{}})}};
+    const n={actors:{userInfo:me,userId:10,inWorld:true,teleportGeneration:1,objects:new Map([[10,{actor:{movementComponent:{actorState:{desired:{actor:null},locomotion:false}}}}],[20,{objectId:20,isRemoved:false,position:{x:300,y:0,z:0},actor:{}}]])},community:{partyLeaderId:20,partyMembers:new Map([[20,tank]]),partyPositions:new Map([[20,{x:9000,y:0,z:0}]])},items:{inventory:new Map([[99,{itemId:9681,objectId:99,count:7}],[100,{itemId:3031,count:50}],[101,{itemId:8874,count:30}]]),sharedItemReuse:new Map(),skills:new Map([...gui.knownSkills].map(([id,level])=>[id,{id,level,isPassive:false}]))},combat:{readAttackHit(hit){return hit;},useSkill(id){mockCalls.push(['cast',id]);gui.gauges.set(0,{remaining:120,startedAt:performance.now()});setTimeout(()=>{gui.gauges.delete(0);setTimeout(()=>tank.curHp=Math.min(6000,tank.curHp+2000),40);},120);}},deps:{render:{player:{position:{x:0,y:0,z:0}}}},session:{game:{moveBackwardToLocation:(...a)=>mockCalls.push(['move',...a]),requestL2wChannelSay:(...a)=>mockCalls.push(['chat',...a])}},getTargetId:()=>target,requestPartyMemberAction(id){mockCalls.push(['target',id]);target=id;},useItem(id){mockCalls.push(['item',id]);},ui:{getStrings:()=>({skillInfos:{}})}};
     window.mockClient={n,gui,me,tank};window.renderManager={manGame:{manNetwork:n,manGUI:gui}};
    </script></body></html>`});
  });
@@ -50,6 +50,16 @@ const fs=require('node:fs');const os=require('node:os');const path=require('node
  await panel.getByRole('spinbutton',{name:'Окончание лечения (%) минимум',exact:true}).fill('94');
  await panel.getByRole('spinbutton',{name:'Окончание лечения (%) минимум',exact:true}).press('Tab');
  assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('bishop-helper-v01-settings')).finish),94);
+ await panel.getByRole('checkbox',{name:'Следовать за лидером группы'}).check();
+ await panel.getByRole('checkbox',{name:'Сообщать об атаке на бишопа'}).check();
+ await page.evaluate(()=>window.mockCalls.length=0);
+ await panel.getByRole('button',{name:'Включить'}).click();await page.waitForTimeout(300);
+ assert.deepEqual(await page.evaluate(()=>window.mockCalls),[['target',20],['target',20]]);
+ await page.evaluate(()=>window.mockClient.n.combat.readAttackHit({targetObjectId:10,damage:100,isMiss:false}));
+ await page.waitForTimeout(200);
+ assert.deepEqual(await page.evaluate(()=>window.mockCalls.at(-1)),['chat',4,'=====МЕНЯ БЬЮТ=====',0]);
+ await panel.getByRole('button',{name:'Выключить'}).click();
+ assert.deepEqual(await page.evaluate(()=>window.mockCalls.at(-1)),['move',{x:30,y:0,z:0},{x:0,y:0,z:0}]);
  await panel.getByText('Настройки лечения',{exact:true}).click();
  await panel.locator('#fold').click();assert(!(await panel.locator('#window').isVisible()));assert(await panel.locator('#mini').isVisible());await panel.locator('#mini').click();assert(await panel.locator('#window').isVisible());
  if(process.env.BISHOP_SCREENSHOT)await page.screenshot({path:process.env.BISHOP_SCREENSHOT});
