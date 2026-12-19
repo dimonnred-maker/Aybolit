@@ -1,5 +1,5 @@
-PASS No healing at 80% or above prior to activation
-PASS Start below 80%, keep healing through 89%, stop at 95%
+PASS No healing above 80% prior to activation
+PASS Start at or below 80%, keep healing through 89%, stop at 95%
 PASS Single urgent patient gets quick heal
 PASS Heals self if most injured
 PASS Major group on two wounded patients
@@ -32,7 +32,22 @@ PASS Unconfirmed auto-shot retries only after 5 seconds
 PASS Auto-shot request precedes urgent heal without fixed wait
 PASS Empty shots never block healing; dry run never requests auto-shot
 PASS Current cast defers enabling auto-shot, then new weapon grade selects new ID
+PASS Major at exactly 80%, battle at exactly 65%, major just above 65%
+PASS Group at exactly 80% for two, not one, urgent single gets priority
+PASS Live distance changes each capture, never uses stale party coordinates
+PASS Unknown, removed, wrong-ID and invalid actors cannot be spatial targets
+PASS Member alone teleports and returns; no cast until live actor reappears
+PASS Bishop teleports alone, same session temporarily unloads, resumes after return
+PASS Both teleport to same city: matching stale party coordinates never authorize a cast
+PASS Both teleport to different cities, no phantom heal; self still eligible
+PASS Pending target disappears before confirmation; return resumes without failure
+PASS Recheck rejects target that moves between decision and sending a heal
+PASS Recheck rejects group heal when a patient disappears between decision and send
+PASS Unknown party member blocks unsafe Balance Life prediction
+PASS Changed character or network cannot auto-resume after loading
 
-34 checks passed
-Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.
+47 checks passed
+PASS actual 0.1.5 payload: SHA-256 and 0.1.4 -> 0.1.5 startup update
+PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures
 PASS compact panel, static reference, collapsed sections, controls, saved settings and safe reload (DOM mock)
+Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.

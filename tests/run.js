@@ -44,7 +44,7 @@ test('Stop prevents subsequent requests',()=>{let f=fake(snapshot([person(1,5000
 test('Client change stops automation safely',()=>{let f=fake(snapshot());f.ctrl.start(false,false);f.s.game={};f.step();assert(!f.ctrl.running);});
 test('Client adapter reads live maps, real IDs, cooldown and item data',()=>{
  const me={objectId:10,name:'Other Bishop',curHp:3570,maxHp:3570,curMp:1800,maxMp:3762,x:0,y:0,z:0,castSpd:532};
- const g={manNetwork:{actors:{userInfo:me,inWorld:true,objects:new Map()},community:{partyMembers:new Map([[20,{objectId:20,name:'Tank',curHp:3000,maxHp:6000,curMp:500,maxMp:1000}]]),partyPositions:new Map([[20,{x:300,y:0,z:0}]])},items:{inventory:new Map([[99,{itemId:9681,objectId:99,count:7}],[100,{itemId:3031,count:50}]]),sharedItemReuse:new Map([[9681,{remainingSeconds:20,receivedAt:1000}]]),skills:new Map([[1401,{id:1401,level:11,isPassive:false}]])},combat:{useSkill(){}},getTargetId:()=>20,requestPartyMemberAction(){},useItem(){},ui:{getStrings:()=>({skillInfos:{'1401:11':{mpConsume:80,description:'Power 946.'}}})}},manGUI:{knownSkills:new Map([[1401,11]]),skillCoolTimes:new Map([['1401:11',{endsAt:3000,startedAt:1000}]]),gauges:new Map([[0,{remaining:3000,startedAt:1000}]]),deps:{clock:{getCurrentTime:()=>2000}}}};
+ const g={manNetwork:{actors:{userInfo:me,inWorld:true,objects:new Map([[20,{objectId:20,isRemoved:false,position:{x:300,y:0,z:0}}]])},community:{partyMembers:new Map([[20,{objectId:20,name:'Tank',curHp:3000,maxHp:6000,curMp:500,maxMp:1000}]]),partyPositions:new Map([[20,{x:9000,y:0,z:0}]])},items:{inventory:new Map([[99,{itemId:9681,objectId:99,count:7}],[100,{itemId:3031,count:50}]]),sharedItemReuse:new Map([[9681,{remainingSeconds:20,receivedAt:1000}]]),skills:new Map([[1401,{id:1401,level:11,isPassive:false}]])},combat:{useSkill(){}},getTargetId:()=>20,requestPartyMemberAction(){},useItem(){},ui:{getStrings:()=>({skillInfos:{'1401:11':{mpConsume:80,description:'Power 946.'}}})}},manGUI:{knownSkills:new Map([[1401,11]]),skillCoolTimes:new Map([['1401:11',{endsAt:3000,startedAt:1000}]]),gauges:new Map([[0,{remaining:3000,startedAt:1000}]]),deps:{clock:{getCurrentTime:()=>2000}}}};
  const s=new Adapter(()=>g,()=>11000).capture();assert.equal(s.self.name,'Other Bishop');assert.equal(s.group[1].distance,300);assert.equal(s.skills.major.cooldown,1000);assert.equal(s.cast,2000);assert.equal(s.potionCooldown,10000);assert.equal(s.potionObjectId,99);assert.equal(s.ore,50);assert(!s.skills.battle.ready);
 });
 function shotFixture(grade=4,count=100,auto=[],need=1){
@@ -111,5 +111,76 @@ test('Group at exactly 80% for two, not one, urgent single gets priority',()=>{
   assert.equal(decide(snapshot([person(1,4000),person(2,4000)])).key,'group');
   assert.equal(decide(snapshot([person(1,4001),person(2,4000)])).key,'major');
   assert.equal(decide(snapshot([person(1,4000),person(2,3250)])).key,'battle');
+});
+// Synthetic movement and teleport fixture; no real client or network commands.
+function liveFixture(){
+ const me={objectId:10,name:'Bishop',curHp:5000,maxHp:5000,curMp:4000,maxMp:4000,x:0,y:0,z:0,castSpd:532};
+ const member={objectId:20,name:'Tank',curHp:3500,maxHp:5000};
+ const actor={objectId:20,isRemoved:false,position:{x:100,y:0,z:0}};
+ const requests=[];let target=20,t=0;
+ const n={actors:{userInfo:me,inWorld:true,objects:new Map([[20,actor]])},community:{partyMembers:new Map([[20,member]]),partyPositions:new Map([[20,{x:100,y:0,z:0}]])},items:{inventory:new Map([[1,{itemId:3031,count:300}]]),sharedItemReuse:new Map(),skills:new Map([[1401,{level:11,isPassive:false}]])},combat:{useSkill:id=>requests.push(['cast',id])},getTargetId:()=>target,requestPartyMemberAction:id=>requests.push(['target',id]),useItem(){}};
+ const g={manNetwork:n,manGUI:{knownSkills:new Map([[1401,11]]),skillCoolTimes:new Map(),gauges:new Map(),deps:{clock:{getCurrentTime:()=>t}}}};
+ const adapter=new Adapter(()=>g,()=>t),ctrl=new Controller(adapter,conf,()=>t);
+ return {me,member,actor,n,g,adapter,ctrl,requests,step(ms=50){t+=ms;ctrl.tick();},target(id){target=id;}};
+}
+test('Live distance changes each capture, never uses stale party coordinates',()=>{
+ const f=liveFixture(), d=()=>f.adapter.capture().group[1].distance;
+ assert.equal(d(),100);f.actor.position.x=1000;assert.equal(d(),1000);
+ f.actor.position.x=200;assert.equal(d(),200);f.me.x=50;assert.equal(d(),150);
+ delete f.n.community.partyPositions;assert.equal(d(),150);
+});
+test('Unknown, removed, wrong-ID and invalid actors cannot be spatial targets',()=>{
+ const f=liveFixture(),d=()=>f.adapter.capture().group[1].distance;
+ f.actor.isRemoved=true;assert.equal(d(),null);f.actor.isRemoved=false;
+ f.actor.objectId=99;assert.equal(d(),null);f.actor.objectId=20;
+ f.actor.position.z=NaN;assert.equal(d(),null);f.actor.position.z=0;
+ f.n.actors.objects.delete(20);assert.equal(d(),null);
+ assert.equal(f.adapter.capture().group.length,2);
+});
+test('Member alone teleports and returns; no cast until live actor reappears',()=>{
+ const f=liveFixture();f.n.actors.objects.delete(20);f.ctrl.start(false,false);f.step();
+ assert.deepEqual(f.requests,[]);f.n.actors.objects.set(20,f.actor);f.step();
+ assert.deepEqual(f.requests,[['cast',1401]]);
+});
+test('Bishop teleports alone, same session temporarily unloads, resumes after return',()=>{
+ const f=liveFixture();f.ctrl.start(false,false);f.n.actors.inWorld=false;
+ f.n.actors.objects.delete(20);f.step();assert(f.ctrl.running);assert.deepEqual(f.requests,[]);
+ f.me.x=100000;f.n.actors.inWorld=true;f.step();assert.deepEqual(f.requests,[]);
+ f.me.x=0;f.n.actors.objects.set(20,f.actor);f.step();assert.deepEqual(f.requests,[['cast',1401]]);
+});
+test('Both teleport to same city: matching stale party coordinates never authorize a cast',()=>{
+ const f=liveFixture();f.ctrl.start(false,false);f.n.actors.objects.delete(20);
+ f.me.x=100000;f.n.community.partyPositions.get(20).x=100000;f.step();assert.deepEqual(f.requests,[]);
+ f.actor.position.x=100100;f.n.actors.objects.set(20,f.actor);f.step();assert.deepEqual(f.requests,[['cast',1401]]);
+});
+test('Both teleport to different cities, no phantom heal; self still eligible',()=>{
+ const f=liveFixture();f.ctrl.start(false,false);f.n.actors.objects.delete(20);
+ f.me.x=100000;f.n.community.partyPositions.get(20).x=-100000;f.step();assert.deepEqual(f.requests,[]);
+ f.me.curHp=3500;f.target(10);f.step();assert.deepEqual(f.requests,[['cast',1401]]);
+});
+test('Pending target disappears before confirmation; return resumes without failure',()=>{
+ const f=liveFixture();f.target(0);f.ctrl.start(false,false);f.step();
+ assert.deepEqual(f.requests,[['target',20]]);f.n.actors.objects.delete(20);f.target(20);f.step();
+ assert.equal(f.ctrl.pending,null);assert.equal(f.ctrl.errors,0);assert.equal(f.requests.length,1);
+ f.n.actors.objects.set(20,f.actor);f.step();assert.deepEqual(f.requests,[['target',20],['cast',1401]]);
+});
+test('Recheck rejects target that moves between decision and sending a heal',()=>{
+ const f=liveFixture();f.ctrl.start(false,false);const capture=f.adapter.capture.bind(f.adapter);let reads=0;
+ f.adapter.capture=()=>{if(++reads===2)f.actor.position.x=900;return capture();};
+ f.step();assert.deepEqual(f.requests,[]);f.actor.position.x=100;f.step();assert.deepEqual(f.requests,[['cast',1401]]);
+});
+test('Recheck rejects group heal when a patient disappears between decision and send',()=>{
+ const s=snapshot([person(1,4000),person(2,4000)]),f=fake(s);f.ctrl.start(false,false);let reads=0;
+ f.ctrl.adapter.capture=()=>{if(++reads===2)s.group[1].distance=null;return s;};
+ f.step();assert.deepEqual(f.requests,[]);
+});
+test('Unknown party member blocks unsafe Balance Life prediction',()=>{
+ const a=decide(snapshot([person(1,5000),person(2,1000),person(3,5000,5000,{distance:null})]));
+ assert.equal(a.key,'battle');
+});
+test('Changed character or network cannot auto-resume after loading',()=>{
+ const f=liveFixture();f.ctrl.start(false,false);f.n.actors.inWorld=false;f.step();assert(f.ctrl.running);
+ f.me.objectId=99;f.step();assert(!f.ctrl.running);
+ const g=liveFixture();g.ctrl.start(false,false);g.g.manNetwork={...g.n};g.step();assert(!g.ctrl.running);
 });
 console.log(`\n${passed} checks passed`);

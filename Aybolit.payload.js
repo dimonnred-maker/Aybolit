@@ -1,4 +1,4 @@
-/* Aybolit payload 0.1.4 */
+/* Aybolit payload 0.1.5 */
 /* Aybolit v0.1 — deterministic healing policy; no DOM or game calls. */
 (function (root, factory) {
   const api = factory();
@@ -186,9 +186,13 @@
   }
   class Adapter {
     constructor(getGame = ()=>globalThis.renderManager?.manGame, now=nowDefault) { this.getGame=getGame; this.now=now; }
+    identity() {
+      const game=this.getGame(), network=game?.manNetwork;
+      return {game,network,character:network?.actors?.userInfo?.objectId};
+    }
     capture() {
       const g = this.getGame(), n=g?.manNetwork, u=g?.manGUI, me=n?.actors?.userInfo;
-      if (!n?.actors?.inWorld || !me?.objectId || !(n.community?.partyMembers instanceof Map) || !(n.community?.partyPositions instanceof Map) ||
+      if (!n?.actors?.inWorld || !me?.objectId || !(n.community?.partyMembers instanceof Map) ||
           !(n.items?.inventory instanceof Map) || !(n.items?.sharedItemReuse instanceof Map) || !(n.items?.skills instanceof Map) ||
           !(u?.knownSkills instanceof Map) || !(u.skillCoolTimes instanceof Map) || !(u.gauges instanceof Map) ||
           typeof u.deps?.clock?.getCurrentTime !== 'function' || typeof n.combat?.useSkill !== 'function' ||
@@ -202,8 +206,11 @@
       const group = [vitals(me,true,0)];
       for (const p of n.community.partyMembers.values()) {
         if (p.objectId===me.objectId || !p.objectId || ![p.curHp,p.maxHp].every(finite) || p.maxHp<=0) continue;
-        const pos = n.community.partyPositions.get(p.objectId);
-        group.push(vitals(p,false,distance(me,pos),n.actors.objects?.get(p.objectId)));
+        // PartyPositions can retain old coordinates for seconds, including across teleports.
+        // Only a currently present, non-removed world actor is a valid spatial target.
+        const actor = n.actors.objects?.get?.(p.objectId);
+        const live = actor?.objectId===p.objectId && actor.isRemoved===false;
+        group.push(vitals(p,false,live?distance(me,actor.position):null,live?actor:undefined));
       }
       let strings;
       try { strings=n.ui?.getStrings?.(); } catch { /* game resources may still be loading */ }
@@ -253,7 +260,7 @@
       try { s=this.adapter.capture(); } catch(e) { this.status='Ошибка чтения клиента';this.log(String(e));return false; }
       if (!s || !C.alive(s.self)) { this.status='Войди живым персонажем в игру';return false; }
       if (!Object.values(s.skills).some(d=>d.level>0)) { this.status='Лечащие скиллы не найдены';return false; }
-      this.running=true;this.dry=dry;this.game=s.game;this.character=s.self.id;this.active=new Set();this.loss.clear();this.blocked.clear();this.settling.clear();this.pending=null;this.errors=0;this.last=s;this.shotRequests.clear();this.shotNotice='';
+      this.running=true;this.dry=dry;this.game=s.game;this.network=s.network;this.character=s.self.id;this.active=new Set();this.loss.clear();this.blocked.clear();this.settling.clear();this.pending=null;this.errors=0;this.last=s;this.shotRequests.clear();this.shotNotice='';
       this.log(dry?'Симуляция: команды не отправляются':'Лечение включено');
       this.status=dry?'Симуляция':'Активен';
       if(autoTimer)this.timer=setInterval(()=>this.tick(),POLL);
@@ -289,7 +296,16 @@
     }
     step() {
       const t=this.now(), s=this.adapter.capture();
-      if(!s || s.game!==this.game || s.self.id!==this.character) { this.stop('Остановлен: клиент или персонаж сменился');return; }
+      if(!s){
+        const id=this.adapter.identity?.();
+        if(id && id.game===this.game && id.network===this.network && id.character===this.character){
+          // Same character is temporarily unavailable (e.g. loading a new zone).
+          this.pending=null;this.settling.clear();this.loss.clear();this.status='Ожидаем загрузку клиента';
+          return;
+        }
+        this.stop('Остановлен: клиент или персонаж сменился');return;
+      }
+      if(s.game!==this.game || s.network!==this.network || s.self.id!==this.character) { this.stop('Остановлен: клиент или персонаж сменился');return; }
       this.last=s;
       if(!C.alive(s.self)){this.stop('Остановлен: бишоп погиб');return;}
       this.updateLoss(s,t);
@@ -318,7 +334,9 @@
         }else if(t>=q.until)this.fail(q.action,'Зелье: нет подтверждения');
         else {this.status='Ожидаем подтверждение зелья';return;}
       } else if(q?.phase==='target'){
-        if(s.target===q.action.targetId){
+        if(!C.inRange(s.group.find(p=>p.id===q.action.targetId),this.config.singleRange)){
+          this.pending=null; // Target vanished or moved during selection.
+        }else if(s.target===q.action.targetId){
           this.pending=null;const a=choose();
           if(a && a.targetId===s.target && s.cast===0){this.sendHeal(s,a,t);return;}
           // Situation changed while waiting; recompute, not a stale queued cast.
@@ -374,7 +392,15 @@
     }
     baseline(s,a){return new Map(s.group.filter(p=>a.affected.includes(p.id)).map(p=>[p.id,p.hp]));}
     sendHeal(s,a,t){
-      if(s.cast!==0 || !s.skills[a.key]?.ready || (a.targetId!==null&&s.target!==a.targetId))return;
+      // Re-read positions and the entire healing decision immediately before sending.
+      const fresh=this.adapter.capture();
+      if(!fresh || fresh.game!==this.game || fresh.network!==this.network || fresh.self.id!==this.character || !C.alive(fresh.self))return;
+      if(fresh.cast!==0 || !fresh.skills[a.key]?.ready || (a.targetId!==null&&fresh.target!==a.targetId))return;
+      for(const p of fresh.group)p.lossRate=this.loss.get(p.id)?.rate??p.lossRate??0;
+      this.active=C.updateActive(fresh.group,this.active,this.config);
+      const current=C.choose(fresh,this.active,this.config,new Set(this.blocked.keys()),new Set(this.settling.keys()));
+      if(!current || current.key!==a.key || current.targetId!==a.targetId)return;
+      s=fresh;a=current;
       this.maintainShots(s,t);
       for(const id of a.affected){const p=s.group.find(p=>p.id===id);if(C.alive(p)&&C.pct(p.hp,p.maxHp)<this.config.finish&&(this.active.has(id)||C.pct(p.hp,p.maxHp)<this.config.groupStart||a.key==='balance'||a.key==='bene'))this.active.add(id);}
       this.pending={phase:'start',action:a,until:t+START_TIMEOUT,gaugeBefore:s.castStart,cdBefore:s.skills[a.key].cdStart,baseline:this.baseline(s,a)};
@@ -434,7 +460,7 @@
     .actions{display:flex;margin:9px 0}.actions button{width:100%}.actions button{border-radius:7px;padding:8px 6px;font-weight:750;border:1px solid #51685b;background:#2c3b32}.actions .start{background:#70d69b;border-color:#70d69b;color:#10271b}.actions .stop{background:#a54141;border-color:#b85757;color:#fff}
     .quiet{color:#9eaea3;font-size:11px}
     details{border-top:1px solid #324339;margin-top:10px;padding-top:8px}summary{cursor:pointer;color:#cce0d1;font-weight:650;user-select:none}.settings{padding-top:7px;display:grid;gap:6px}.setting{display:flex;justify-content:space-between;align-items:center;gap:7px;min-height:25px;font-size:11px}.setting input[type=number]{width:60px;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px;text-align:right}.setting input[type=checkbox]{accent-color:#70d69b;width:15px;height:15px;margin:0}.setting small{color:#9aac9f}.setting .label{flex:1}.reset{font-size:11px;background:#223229;border:1px solid #43584a;border-radius:5px;padding:6px}.foot{font-size:10px;color:#9bad9f;margin-top:8px}.check{display:flex;align-items:center;gap:6px;font-size:11px;color:#b8c9bc}.check input{accent-color:#70d69b;margin:0}.warning{color:#e3ba76}
-    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.4 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
+    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.5 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
     <div class="body" id="body"><div class="status"><span class="dot" id="dot"></span><span id="status">Ожидаем клиент</span></div>
     <div class="actions"><button class="start" id="toggle">Включить</button></div>
     <label class="check"><input type="checkbox" id="dry">Тест без применения скиллов и зелий</label>
