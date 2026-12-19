@@ -1,7 +1,7 @@
 'use strict';
 const assert=require('node:assert/strict');
 const C=require('../core.js');
-const {Adapter,Controller,itemCooldown,distance}=require('../client.js');
+const {Adapter,Controller,itemCooldown,distance,blessedShotState,shotStatus}=require('../client.js');
 const conf=C.config();
 let passed=0;
 function test(name,fn){try{fn();console.log('PASS',name);passed++;}catch(e){console.error('FAIL',name,e);process.exitCode=1;}}
@@ -11,7 +11,7 @@ function snapshot(group=[person(1,5000),person(2,5000)],extra={}){
   return {self:group[0],group,skills,ore:300,potions:10,holyWater:30,cast:0,castStart:null,target:2,game:{},network:{},potionCooldown:0,potionObjectId:44,potionReceived:null,...extra};
 }
 function decide(s,active=new Set(),c=conf){const a=C.updateActive(s.group,active,c);return C.choose(s,a,c);}
-function fake(initial){let t=0,s=initial;const requests=[];const a={capture:()=>s,select:(_s,id)=>requests.push(['target',id]),cast:(_s,id)=>requests.push(['cast',id]),drink:()=>requests.push(['potion'])};const ctrl=new Controller(a,conf,()=>t);return {ctrl,requests,s,step(ms=50){t+=ms;ctrl.tick();},replace(group){s.group=group;s.self=group[0];},now:()=>t};}
+function fake(initial){let t=0,s=initial;const requests=[];const a={capture:()=>s,select:(_s,id)=>requests.push(['target',id]),cast:(_s,id)=>requests.push(['cast',id]),drink:()=>requests.push(['potion']),enableShots:(s)=>requests.push(['autoShot',s.shots.itemId,true])};const ctrl=new Controller(a,conf,()=>t);return {ctrl,requests,s,step(ms=50){t+=ms;ctrl.tick();},replace(group){s.group=group;s.self=group[0];},now:()=>t};}
 
 test('No healing at 80% or above prior to activation',()=>assert.equal(decide(snapshot([person(1,5000),person(2,4000)])),null));
 test('Start below 80%, keep healing through 89%, stop at 95%',()=>{
@@ -46,5 +46,60 @@ test('Client adapter reads live maps, real IDs, cooldown and item data',()=>{
  const me={objectId:10,name:'Other Bishop',curHp:3570,maxHp:3570,curMp:1800,maxMp:3762,x:0,y:0,z:0,castSpd:532};
  const g={manNetwork:{actors:{userInfo:me,inWorld:true,objects:new Map()},community:{partyMembers:new Map([[20,{objectId:20,name:'Tank',curHp:3000,maxHp:6000,curMp:500,maxMp:1000}]]),partyPositions:new Map([[20,{x:300,y:0,z:0}]])},items:{inventory:new Map([[99,{itemId:9681,objectId:99,count:7}],[100,{itemId:3031,count:50}]]),sharedItemReuse:new Map([[9681,{remainingSeconds:20,receivedAt:1000}]]),skills:new Map([[1401,{id:1401,level:11,isPassive:false}]])},combat:{useSkill(){}},getTargetId:()=>20,requestPartyMemberAction(){},useItem(){},ui:{getStrings:()=>({skillInfos:{'1401:11':{mpConsume:80,description:'Power 946.'}}})}},manGUI:{knownSkills:new Map([[1401,11]]),skillCoolTimes:new Map([['1401:11',{endsAt:3000,startedAt:1000}]]),gauges:new Map([[0,{remaining:3000,startedAt:1000}]]),deps:{clock:{getCurrentTime:()=>2000}}}};
  const s=new Adapter(()=>g,()=>11000).capture();assert.equal(s.self.name,'Other Bishop');assert.equal(s.group[1].distance,300);assert.equal(s.skills.major.cooldown,1000);assert.equal(s.cast,2000);assert.equal(s.potionCooldown,10000);assert.equal(s.potionObjectId,99);assert.equal(s.ore,50);assert(!s.skills.battle.ready);
+});
+function shotFixture(grade=4,count=100,auto=[],need=1){
+ const id=3947+grade;
+ const n={items:{inventory:new Map([[10,{itemId:5643,isEquipped:true,bodyPart:128,count:1}],[11,{itemId:id,count}],[12,{itemId:3951===id?3952:3951,count:999}]]),autoSoulShots:new Set(auto)},session:{game:{requestAutoSoulShot(){}}}};
+ const strings={itemInfos:{5643:{templateClass:'weapon',crystalType:grade,spiritshots:need}}};
+ return {n,strings};
+}
+function inactiveShot(extra={}){return {itemId:3951,grade:'A',count:100,need:1,supported:true,auto:false,state:'inactive',...extra};}
+test('Blessed Spiritshot grade selection: NG D C B A S; ignore other stock',()=>{
+ for(let grade=0;grade<6;grade++){
+  const {n,strings}=shotFixture(grade);
+  const s=blessedShotState(n,strings);
+  assert.equal(s.itemId,3947+grade);assert.equal(s.grade,['NG','D','C','B','A','S'][grade]);assert.equal(s.count,100);assert.equal(s.state,'inactive');
+ }
+});
+test('Auto-shot state matches exact native item ID; no shortcut needed',()=>{
+ const {n,strings}=shotFixture(4,300,[3951]);
+ assert.equal(blessedShotState(n,strings).state,'active');
+ n.items.autoSoulShots=new Set([3952]);assert.equal(blessedShotState(n,strings).state,'inactive');
+ const calls=[];n.session.game.requestAutoSoulShot=(...args)=>calls.push(args);
+ const a=new Adapter();a.enableShots({network:n,shots:blessedShotState(n,strings)});
+ assert.deepEqual(calls,[[3951,true]]);
+ n.items.autoSoulShots.add(3951);a.enableShots({network:n,shots:blessedShotState(n,strings)});assert.equal(calls.length,1);
+});
+test('No shots, insufficient stock, unsupported grade and missing client API are safe',()=>{
+ const {n,strings}=shotFixture(4,1,[3951],2);
+ assert.equal(blessedShotState(n,strings).state,'empty');
+ assert.match(shotStatus(blessedShotState(n,strings)),/недостаточно/);
+ strings.itemInfos[5643].crystalType=6;assert.equal(blessedShotState(n,strings).state,'unknown');
+ strings.itemInfos[5643].crystalType=4;n.items.inventory.get(11).count=50;
+ n.items.autoSoulShots.clear();delete n.session.game.requestAutoSoulShot;
+ assert.equal(blessedShotState(n,strings).state,'unsupported');
+ n.items.inventory.get(10).isEquipped=false;assert.equal(blessedShotState(n,strings).state,'noWeapon');
+});
+test('Auto-shot request on healthy startup; no spam, confirmed state and re-enable',()=>{
+ const f=fake(snapshot(undefined,{shots:inactiveShot()}));f.ctrl.start(false,false);f.step();f.step();f.step();
+ assert.deepEqual(f.requests,[['autoShot',3951,true]]);
+ f.s.shots={...f.s.shots,state:'active',auto:true};f.step();f.step();assert.equal(f.requests.length,1);
+ f.s.shots=inactiveShot();f.step();assert.equal(f.requests.length,2);
+});
+test('Unconfirmed auto-shot retries only after 5 seconds',()=>{
+ const f=fake(snapshot(undefined,{shots:inactiveShot()}));f.ctrl.start(false,false);f.step();f.step(4999);assert.equal(f.requests.length,1);f.step(1);assert.equal(f.requests.length,2);
+});
+test('Auto-shot request precedes urgent heal without fixed wait',()=>{
+ const f=fake(snapshot([person(1,5000),person(2,3500)],{shots:inactiveShot()}));f.ctrl.start(false,false);f.step();
+ assert.deepEqual(f.requests,[['autoShot',3951,true],['cast',1401]]);
+});
+test('Empty shots never block healing; dry run never requests auto-shot',()=>{
+ const f=fake(snapshot([person(1,5000),person(2,3500)],{shots:inactiveShot({count:0,state:'empty'})}));f.ctrl.start(false,false);f.step();assert.deepEqual(f.requests,[['cast',1401]]);
+ const d=fake(snapshot(undefined,{shots:inactiveShot()}));d.ctrl.start(true,false);d.step();assert.deepEqual(d.requests,[]);
+});
+test('Current cast defers enabling auto-shot, then new weapon grade selects new ID',()=>{
+ const f=fake(snapshot(undefined,{shots:inactiveShot(),cast:500}));f.ctrl.start(false,false);f.step();assert.equal(f.requests.length,0);f.s.cast=0;f.step();assert.deepEqual(f.requests,[['autoShot',3951,true]]);
+ f.s.shots=inactiveShot({grade:'S',itemId:3952});f.step();assert.deepEqual(f.requests,[['autoShot',3951,true],['autoShot',3952,true]]);
+ f.ctrl.stop();f.step();assert.equal(f.requests.length,2);
 });
 console.log(`\n${passed} checks passed`);

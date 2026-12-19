@@ -11,6 +11,37 @@
   const nowDefault = () => performance.now();
   const num = (n, fallback=0) => finite(n) ? n : fallback;
   function itemCount(inv, id) { return [...inv.values()].filter(i=>i.itemId===id && i.count>0).reduce((a,i)=>a+i.count,0); }
+  // Interlude crystalType 0..5: NG, D, C, B, A, S.
+  const BLESSED_SHOTS=Object.freeze([
+    {id:3947,grade:'NG'},{id:3948,grade:'D'},{id:3949,grade:'C'},
+    {id:3950,grade:'B'},{id:3951,grade:'A'},{id:3952,grade:'S'}
+  ]);
+  function blessedShotState(n,strings) {
+    const inv=n?.items?.inventory;
+    if(!(inv instanceof Map))return {state:'unknown',count:null};
+    const equipped=[...inv.values()].filter(i=>i.isEquipped && strings?.itemInfos?.[i.itemId]?.templateClass==='weapon');
+    // Right hand is preferred; a two-handed weapon is also a single equipped weapon.
+    const weapon=equipped.find(i=>i.bodyPart===128)??(equipped.length===1?equipped[0]:null);
+    if(!weapon)return {state:'noWeapon',count:null};
+    const info=strings.itemInfos[weapon.itemId];
+    const shot=Number.isInteger(info.crystalType)?BLESSED_SHOTS[info.crystalType]:null;
+    if(!shot)return {state:'unknown',count:null};
+    const count=itemCount(inv,shot.id),need=Number.isInteger(info.spiritshots)&&info.spiritshots>0?info.spiritshots:1;
+    const auto=n.items.autoSoulShots instanceof Set?n.items.autoSoulShots.has(shot.id):null;
+    const supported=auto!==null&&typeof n.session?.game?.requestAutoSoulShot==='function';
+    return {itemId:shot.id,grade:shot.grade,count,need,auto,supported,
+      state:count<need?'empty':auto===true?'active':supported?'inactive':'unsupported'};
+  }
+  function shotStatus(shot){
+    if(!shot)return 'Статус магических сосок неизвестен';
+    const name=shot.grade?'Blessed Spiritshot '+shot.grade:'Blessed Spiritshot';
+    if(shot.state==='active')return name+': авторасход включён';
+    if(shot.state==='inactive')return name+': авторасход выключен';
+    if(shot.state==='empty')return name+': недостаточно сосок';
+    if(shot.state==='noWeapon')return 'Соски: оружие не определено';
+    if(shot.state==='unsupported')return name+': управление авторасходом недоступно';
+    return 'Соски: грейд оружия не определён';
+  }
   function itemCooldown(reuse,id,now) {
     const cd = reuse.get(id);
     if (!cd) return 0;
@@ -67,19 +98,25 @@
       const inv=n.items.inventory, pot=[...inv.values()].find(i=>i.itemId===ITEMS.mana && i.count>0);
       const pc=n.items.sharedItemReuse.get(ITEMS.mana);
       return {game:g,network:n, self:group[0],group,skills,cast,castStart:gauge?.startedAt??null,target:n.getTargetId(),
-        castSpd:me.castSpd, ore:itemCount(inv,ITEMS.ore), potions:itemCount(inv,ITEMS.mana), holyWater:itemCount(inv,ITEMS.holyWater),
+        castSpd:me.castSpd, shots:blessedShotState(n,strings), ore:itemCount(inv,ITEMS.ore), potions:itemCount(inv,ITEMS.mana), holyWater:itemCount(inv,ITEMS.holyWater),
         potionObjectId:pot?.objectId??null,potionCooldown:itemCooldown(n.items.sharedItemReuse,ITEMS.mana,this.now()),potionReceived:pc?.receivedAt??null};
     }
     select(s,id) { s.network.requestPartyMemberAction(id,false,false); }
     cast(s,id) { s.network.combat.useSkill(id); }
     drink(s) { s.network.useItem(s.potionObjectId); }
+    enableShots(s) {
+      // The client shortcut handler calls this exact method with item ID and a boolean.
+      // Set true explicitly, never toggle off. No inventory slot or shortcut is required.
+      if(s.shots?.state==='inactive'&&s.shots.supported)
+        s.network.session.game.requestAutoSoulShot(s.shots.itemId,true);
+    }
   }
-  const POLL=50, TARGET_TIMEOUT=1800, START_TIMEOUT=2200, POTION_TIMEOUT=1800, HP_TIMEOUT=450, RETRY_TIMEOUT=1800;
+  const POLL=50, TARGET_TIMEOUT=1800, START_TIMEOUT=2200, POTION_TIMEOUT=1800, HP_TIMEOUT=450, RETRY_TIMEOUT=1800, SHOT_RETRY=5000;
   class Controller {
     constructor(adapter,settings=C.DEFAULTS,now=nowDefault) {
       this.adapter=adapter;this.config=C.config(settings);this.now=now;
       this.running=false;this.dry=false;this.active=new Set();this.settling=new Map();this.blocked=new Map();this.loss=new Map();
-      this.pending=null;this.last=null;this.logs=[];this.status='Остановлен';this.timer=null;this.errors=0;
+      this.pending=null;this.last=null;this.shotRequests=new Map();this.shotNotice='';this.logs=[];this.status='Остановлен';this.timer=null;this.errors=0;
     }
     log(line) { this.logs.unshift({time:new Date().toLocaleTimeString('ru-RU'),line}); if(this.logs.length>35)this.logs.length=35; }
     setConfig(settings) { this.config=C.config(settings); }
@@ -89,7 +126,7 @@
       try { s=this.adapter.capture(); } catch(e) { this.status='Ошибка чтения клиента';this.log(String(e));return false; }
       if (!s || !C.alive(s.self)) { this.status='Войди живым персонажем в игру';return false; }
       if (!Object.values(s.skills).some(d=>d.level>0)) { this.status='Лечащие скиллы не найдены';return false; }
-      this.running=true;this.dry=dry;this.game=s.game;this.character=s.self.id;this.active=new Set();this.loss.clear();this.blocked.clear();this.settling.clear();this.pending=null;this.errors=0;this.last=s;
+      this.running=true;this.dry=dry;this.game=s.game;this.character=s.self.id;this.active=new Set();this.loss.clear();this.blocked.clear();this.settling.clear();this.pending=null;this.errors=0;this.last=s;this.shotRequests.clear();this.shotNotice='';
       this.log(dry?'Симуляция: команды не отправляются':'Лечение включено');
       this.status=dry?'Симуляция':'Активен';
       if(autoTimer)this.timer=setInterval(()=>this.tick(),POLL);
@@ -145,6 +182,9 @@
           C.potionNeeded(s,this.config)?'Симуляция: зелье маны':'Симуляция: ожидание';return;
       }
       const q=this.pending;
+      // Prime on startup/idle, even while the party is healthy. During an acknowledged
+      // cast do not send unrelated commands. Auto shots never block a heal.
+      this.maintainShots(s,t,s.cast===0&&(!q||q.phase==='target'));
       if(q?.phase==='potion'){
         if(s.potions<q.count || (s.potionReceived!==null && s.potionReceived!==q.received)) {
           this.pending=null;this.errors=0;this.log('Зелье маны подтверждено');
@@ -183,9 +223,32 @@
       }
       this.sendHeal(s,a,t);
     }
+    maintainShots(s,t,maySend=true){
+      const shot=s.shots;
+      if(!shot||this.dry)return;
+      const notice=String(shot.itemId??'')+':'+shot.state;
+      if(notice!==this.shotNotice){
+        this.shotNotice=notice;
+        this.log(shotStatus(shot));
+      }
+      if(shot.state==='active'){
+        this.shotRequests.delete(shot.itemId);
+        return;
+      }
+      if(!maySend||s.cast!==0||shot.state!=='inactive'||!shot.supported||typeof this.adapter.enableShots!=='function')return;
+      if(t<(this.shotRequests.get(shot.itemId)??-Infinity))return;
+      this.shotRequests.set(shot.itemId,t+SHOT_RETRY);
+      try {
+        this.adapter.enableShots(s);
+        this.log('Запрос: авторасход Blessed Spiritshot '+shot.grade);
+      } catch(e) {
+        this.log('Соски: запрос не отправлен; лечение продолжается');
+      }
+    }
     baseline(s,a){return new Map(s.group.filter(p=>a.affected.includes(p.id)).map(p=>[p.id,p.hp]));}
     sendHeal(s,a,t){
       if(s.cast!==0 || !s.skills[a.key]?.ready || (a.targetId!==null&&s.target!==a.targetId))return;
+      this.maintainShots(s,t);
       for(const id of a.affected){const p=s.group.find(p=>p.id===id);if(C.alive(p)&&C.pct(p.hp,p.maxHp)<this.config.finish&&(this.active.has(id)||C.pct(p.hp,p.maxHp)<this.config.groupStart||a.key==='balance'||a.key==='bene'))this.active.add(id);}
       this.pending={phase:'start',action:a,until:t+START_TIMEOUT,gaugeBefore:s.castStart,cdBefore:s.skills[a.key].cdStart,baseline:this.baseline(s,a)};
       this.adapter.cast(s,a.skillId);
@@ -208,5 +271,5 @@
     }
     peek(){try{return this.adapter.capture();}catch{return null;}}
   }
-  return {Adapter,Controller,itemCount,itemCooldown,distance,POLL};
+  return {Adapter,Controller,itemCount,itemCooldown,distance,blessedShotState,shotStatus,POLL};
 });

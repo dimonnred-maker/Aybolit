@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Aybolit
 // @namespace    https://github.com/dimonnred-maker/Aybolit
-// @version      0.1.0
+// @version      0.1.1
 // @description  Помощник бишопа L2W.io: автохил группы и зелье маны
 // @match        https://l2w.io/*
 // @match        https://*.l2w.io/*
@@ -152,6 +152,37 @@
   const nowDefault = () => performance.now();
   const num = (n, fallback=0) => finite(n) ? n : fallback;
   function itemCount(inv, id) { return [...inv.values()].filter(i=>i.itemId===id && i.count>0).reduce((a,i)=>a+i.count,0); }
+  // Interlude crystalType 0..5: NG, D, C, B, A, S.
+  const BLESSED_SHOTS=Object.freeze([
+    {id:3947,grade:'NG'},{id:3948,grade:'D'},{id:3949,grade:'C'},
+    {id:3950,grade:'B'},{id:3951,grade:'A'},{id:3952,grade:'S'}
+  ]);
+  function blessedShotState(n,strings) {
+    const inv=n?.items?.inventory;
+    if(!(inv instanceof Map))return {state:'unknown',count:null};
+    const equipped=[...inv.values()].filter(i=>i.isEquipped && strings?.itemInfos?.[i.itemId]?.templateClass==='weapon');
+    // Right hand is preferred; a two-handed weapon is also a single equipped weapon.
+    const weapon=equipped.find(i=>i.bodyPart===128)??(equipped.length===1?equipped[0]:null);
+    if(!weapon)return {state:'noWeapon',count:null};
+    const info=strings.itemInfos[weapon.itemId];
+    const shot=Number.isInteger(info.crystalType)?BLESSED_SHOTS[info.crystalType]:null;
+    if(!shot)return {state:'unknown',count:null};
+    const count=itemCount(inv,shot.id),need=Number.isInteger(info.spiritshots)&&info.spiritshots>0?info.spiritshots:1;
+    const auto=n.items.autoSoulShots instanceof Set?n.items.autoSoulShots.has(shot.id):null;
+    const supported=auto!==null&&typeof n.session?.game?.requestAutoSoulShot==='function';
+    return {itemId:shot.id,grade:shot.grade,count,need,auto,supported,
+      state:count<need?'empty':auto===true?'active':supported?'inactive':'unsupported'};
+  }
+  function shotStatus(shot){
+    if(!shot)return 'Статус магических сосок неизвестен';
+    const name=shot.grade?'Blessed Spiritshot '+shot.grade:'Blessed Spiritshot';
+    if(shot.state==='active')return name+': авторасход включён';
+    if(shot.state==='inactive')return name+': авторасход выключен';
+    if(shot.state==='empty')return name+': недостаточно сосок';
+    if(shot.state==='noWeapon')return 'Соски: оружие не определено';
+    if(shot.state==='unsupported')return name+': управление авторасходом недоступно';
+    return 'Соски: грейд оружия не определён';
+  }
   function itemCooldown(reuse,id,now) {
     const cd = reuse.get(id);
     if (!cd) return 0;
@@ -208,19 +239,25 @@
       const inv=n.items.inventory, pot=[...inv.values()].find(i=>i.itemId===ITEMS.mana && i.count>0);
       const pc=n.items.sharedItemReuse.get(ITEMS.mana);
       return {game:g,network:n, self:group[0],group,skills,cast,castStart:gauge?.startedAt??null,target:n.getTargetId(),
-        castSpd:me.castSpd, ore:itemCount(inv,ITEMS.ore), potions:itemCount(inv,ITEMS.mana), holyWater:itemCount(inv,ITEMS.holyWater),
+        castSpd:me.castSpd, shots:blessedShotState(n,strings), ore:itemCount(inv,ITEMS.ore), potions:itemCount(inv,ITEMS.mana), holyWater:itemCount(inv,ITEMS.holyWater),
         potionObjectId:pot?.objectId??null,potionCooldown:itemCooldown(n.items.sharedItemReuse,ITEMS.mana,this.now()),potionReceived:pc?.receivedAt??null};
     }
     select(s,id) { s.network.requestPartyMemberAction(id,false,false); }
     cast(s,id) { s.network.combat.useSkill(id); }
     drink(s) { s.network.useItem(s.potionObjectId); }
+    enableShots(s) {
+      // The client shortcut handler calls this exact method with item ID and a boolean.
+      // Set true explicitly, never toggle off. No inventory slot or shortcut is required.
+      if(s.shots?.state==='inactive'&&s.shots.supported)
+        s.network.session.game.requestAutoSoulShot(s.shots.itemId,true);
+    }
   }
-  const POLL=50, TARGET_TIMEOUT=1800, START_TIMEOUT=2200, POTION_TIMEOUT=1800, HP_TIMEOUT=450, RETRY_TIMEOUT=1800;
+  const POLL=50, TARGET_TIMEOUT=1800, START_TIMEOUT=2200, POTION_TIMEOUT=1800, HP_TIMEOUT=450, RETRY_TIMEOUT=1800, SHOT_RETRY=5000;
   class Controller {
     constructor(adapter,settings=C.DEFAULTS,now=nowDefault) {
       this.adapter=adapter;this.config=C.config(settings);this.now=now;
       this.running=false;this.dry=false;this.active=new Set();this.settling=new Map();this.blocked=new Map();this.loss=new Map();
-      this.pending=null;this.last=null;this.logs=[];this.status='Остановлен';this.timer=null;this.errors=0;
+      this.pending=null;this.last=null;this.shotRequests=new Map();this.shotNotice='';this.logs=[];this.status='Остановлен';this.timer=null;this.errors=0;
     }
     log(line) { this.logs.unshift({time:new Date().toLocaleTimeString('ru-RU'),line}); if(this.logs.length>35)this.logs.length=35; }
     setConfig(settings) { this.config=C.config(settings); }
@@ -230,7 +267,7 @@
       try { s=this.adapter.capture(); } catch(e) { this.status='Ошибка чтения клиента';this.log(String(e));return false; }
       if (!s || !C.alive(s.self)) { this.status='Войди живым персонажем в игру';return false; }
       if (!Object.values(s.skills).some(d=>d.level>0)) { this.status='Лечащие скиллы не найдены';return false; }
-      this.running=true;this.dry=dry;this.game=s.game;this.character=s.self.id;this.active=new Set();this.loss.clear();this.blocked.clear();this.settling.clear();this.pending=null;this.errors=0;this.last=s;
+      this.running=true;this.dry=dry;this.game=s.game;this.character=s.self.id;this.active=new Set();this.loss.clear();this.blocked.clear();this.settling.clear();this.pending=null;this.errors=0;this.last=s;this.shotRequests.clear();this.shotNotice='';
       this.log(dry?'Симуляция: команды не отправляются':'Лечение включено');
       this.status=dry?'Симуляция':'Активен';
       if(autoTimer)this.timer=setInterval(()=>this.tick(),POLL);
@@ -286,6 +323,9 @@
           C.potionNeeded(s,this.config)?'Симуляция: зелье маны':'Симуляция: ожидание';return;
       }
       const q=this.pending;
+      // Prime on startup/idle, even while the party is healthy. During an acknowledged
+      // cast do not send unrelated commands. Auto shots never block a heal.
+      this.maintainShots(s,t,s.cast===0&&(!q||q.phase==='target'));
       if(q?.phase==='potion'){
         if(s.potions<q.count || (s.potionReceived!==null && s.potionReceived!==q.received)) {
           this.pending=null;this.errors=0;this.log('Зелье маны подтверждено');
@@ -324,9 +364,32 @@
       }
       this.sendHeal(s,a,t);
     }
+    maintainShots(s,t,maySend=true){
+      const shot=s.shots;
+      if(!shot||this.dry)return;
+      const notice=String(shot.itemId??'')+':'+shot.state;
+      if(notice!==this.shotNotice){
+        this.shotNotice=notice;
+        this.log(shotStatus(shot));
+      }
+      if(shot.state==='active'){
+        this.shotRequests.delete(shot.itemId);
+        return;
+      }
+      if(!maySend||s.cast!==0||shot.state!=='inactive'||!shot.supported||typeof this.adapter.enableShots!=='function')return;
+      if(t<(this.shotRequests.get(shot.itemId)??-Infinity))return;
+      this.shotRequests.set(shot.itemId,t+SHOT_RETRY);
+      try {
+        this.adapter.enableShots(s);
+        this.log('Запрос: авторасход Blessed Spiritshot '+shot.grade);
+      } catch(e) {
+        this.log('Соски: запрос не отправлен; лечение продолжается');
+      }
+    }
     baseline(s,a){return new Map(s.group.filter(p=>a.affected.includes(p.id)).map(p=>[p.id,p.hp]));}
     sendHeal(s,a,t){
       if(s.cast!==0 || !s.skills[a.key]?.ready || (a.targetId!==null&&s.target!==a.targetId))return;
+      this.maintainShots(s,t);
       for(const id of a.affected){const p=s.group.find(p=>p.id===id);if(C.alive(p)&&C.pct(p.hp,p.maxHp)<this.config.finish&&(this.active.has(id)||C.pct(p.hp,p.maxHp)<this.config.groupStart||a.key==='balance'||a.key==='bene'))this.active.add(id);}
       this.pending={phase:'start',action:a,until:t+START_TIMEOUT,gaugeBefore:s.castStart,cdBefore:s.skills[a.key].cdStart,baseline:this.baseline(s,a)};
       this.adapter.cast(s,a.skillId);
@@ -349,7 +412,7 @@
     }
     peek(){try{return this.adapter.capture();}catch{return null;}}
   }
-  return {Adapter,Controller,itemCount,itemCooldown,distance,POLL};
+  return {Adapter,Controller,itemCount,itemCooldown,distance,blessedShotState,shotStatus,POLL};
 });
 ;
 /* Aybolit v0.1 — local in-game control panel. */
@@ -383,15 +446,15 @@
     .resources{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;margin-top:8px}.resource{padding:6px;background:#1d2a23;border-radius:6px;min-width:0}.resource div{font-size:10px;color:#a8b8ad;white-space:nowrap}.resource strong{font-size:14px;font-variant-numeric:tabular-nums}
     .skills{display:grid;grid-template-columns:1fr;gap:3px}.skill{font-size:11px;border-bottom:1px solid #28352d;padding:2px 0}.skill:last-child{border:0}.ready{color:#71d99c}.cool{color:#e4b46a}.off{color:#8f9b93}
     details{border-top:1px solid #324339;margin-top:10px;padding-top:8px}summary{cursor:pointer;color:#cce0d1;font-weight:650;user-select:none}.settings{padding-top:7px;display:grid;gap:6px}.setting{display:flex;justify-content:space-between;align-items:center;gap:7px;min-height:25px;font-size:11px}.setting input[type=number]{width:60px;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px;text-align:right}.setting input[type=checkbox]{accent-color:#70d69b;width:15px;height:15px;margin:0}.setting small{color:#9aac9f}.setting .label{flex:1}.reset{font-size:11px;background:#223229;border:1px solid #43584a;border-radius:5px;padding:6px}.log{font:10px/1.5 ui-monospace,Consolas,monospace;color:#acbfb0;max-height:130px;overflow:auto;margin-top:6px;overflow-wrap:anywhere}.log div{border-bottom:1px solid #26342c;padding:3px 0}.foot{font-size:10px;color:#9bad9f;margin-top:8px}.check{display:flex;align-items:center;gap:6px;font-size:11px;color:#b8c9bc}.check input{accent-color:#70d69b;margin:0}.warning{color:#e3ba76}
-    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.0 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
+    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.1 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
     <div class="body" id="body"><div class="status"><span class="dot" id="dot"></span><span id="status">Ожидаем клиент</span></div>
     <div class="actions"><button class="start" id="toggle">Включить</button></div>
     <label class="check"><input type="checkbox" id="dry">Тест без применения скиллов и зелий</label>
     <div class="section"><div class="section-title">Группа <span id="numMembers"></span></div><div id="party"></div></div>
     <div class="section"><div class="row"><span class="section-title" style="margin-bottom:0">Мана бишопа</span><span class="num" id="mp"></span></div><div class="bar"><div class="fill mp" id="mpbar" style="width:0%"></div></div>
-    <div class="quiet" id="potioncd" style="margin-top:5px"></div></div>
+    <div class="quiet" id="potioncd" style="margin-top:5px"></div><div class="warning quiet" id="shotWarning" style="margin-top:5px" hidden></div></div>
     <details><summary class="spell-summary">Используемые заклинания</summary><div class="skills" id="skills" style="margin-top:7px"></div></details>
-    <details><summary class="resource-summary">Ресурсы для работы</summary><div class="resources"><div class="resource"><div class="resource-name">Зелья MP</div><strong id="pot">—</strong></div><div class="resource"><div class="resource-name">Spirit Ore</div><strong id="ore">—</strong></div></div><div class="quiet" style="margin-top:6px">Major Heal: 1 Ore · Group Heal: 4 Ore</div></details><div class="req" id="req">Мин. уровень: 40 · полный набор: 76</div>
+    <details><summary class="resource-summary">Ресурсы для работы</summary><div class="resources"><div class="resource"><div class="resource-name">Зелья MP</div><strong id="pot">—</strong></div><div class="resource"><div class="resource-name">Spirit Ore</div><strong id="ore">—</strong></div><div class="resource"><div class="resource-name">Blessed Spiritshot <span id="shotGrade"></span></div><strong id="shots">—</strong></div></div><div id="shotStatus" class="quiet" style="margin-top:5px"></div><div class="quiet" style="margin-top:6px">Major Heal: 1 Ore · Group Heal: 4 Ore</div></details><div class="req" id="req">Мин. уровень: 40 · полный набор: 76</div>
     <details><summary>Настройки лечения</summary><div id="settings" class="settings"></div><button class="reset" id="reset">Вернуть стандартные настройки</button></details>
     <details><summary>Журнал действий</summary><div class="log" id="log"></div></details><div class="foot" id="visibility"></div></div></div>`;
   const $=id=>shadow.getElementById(id);
@@ -423,6 +486,12 @@
     updateParty(s);
     $('mp').textContent=s?`${Math.round(C.pct(s.self.mp,s.self.maxMp))}% · ${s.self.mp}/${s.self.maxMp}`:'—';$('mpbar').style.width=s?C.pct(s.self.mp,s.self.maxMp)+'%':'0%';
     $('pot').textContent=s?.potions??'—';$('ore').textContent=s?.ore??'—';$('req').textContent='Мин. уровень: 40 · полный набор: 76'+(Number.isFinite(s?.self.level)?` · текущий: ${s.self.level}`:'');
+    $('shotGrade').textContent=s?.shots?.grade??'';
+    $('shots').textContent=s?.shots?.count??'—';
+    $('shotStatus').textContent=s?Client.shotStatus(s.shots):'';
+    $('shotStatus').className=s?.shots?.state==='active'?'ready quiet':'warning quiet';
+    $('shotWarning').hidden=!s||s.shots?.state==='active';
+    $('shotWarning').textContent=s?Client.shotStatus(s.shots):'';
     $('potioncd').textContent=s?`Зелье: ${cd(s.potionCooldown)} · Каст: ${s.cast>0?(s.cast/1000).toFixed(2)+' с':'свободен'}`:'';
     for(const [k,state] of skillNodes){const d=s?.skills[k];const enabled=settings.skills[k];state.textContent=!enabled?'Выключен':!d?.level?'Не изучен':cd(d.cooldown);state.className=!enabled||!d?.level?'off':d.ready?'ready':'cool';}
     $('visibility').textContent=document.hidden?'Фоновая вкладка: браузер может замедлять таймеры.':'Старт вручную после каждой загрузки страницы.';

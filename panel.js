@@ -29,15 +29,15 @@
     .resources{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;margin-top:8px}.resource{padding:6px;background:#1d2a23;border-radius:6px;min-width:0}.resource div{font-size:10px;color:#a8b8ad;white-space:nowrap}.resource strong{font-size:14px;font-variant-numeric:tabular-nums}
     .skills{display:grid;grid-template-columns:1fr;gap:3px}.skill{font-size:11px;border-bottom:1px solid #28352d;padding:2px 0}.skill:last-child{border:0}.ready{color:#71d99c}.cool{color:#e4b46a}.off{color:#8f9b93}
     details{border-top:1px solid #324339;margin-top:10px;padding-top:8px}summary{cursor:pointer;color:#cce0d1;font-weight:650;user-select:none}.settings{padding-top:7px;display:grid;gap:6px}.setting{display:flex;justify-content:space-between;align-items:center;gap:7px;min-height:25px;font-size:11px}.setting input[type=number]{width:60px;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px;text-align:right}.setting input[type=checkbox]{accent-color:#70d69b;width:15px;height:15px;margin:0}.setting small{color:#9aac9f}.setting .label{flex:1}.reset{font-size:11px;background:#223229;border:1px solid #43584a;border-radius:5px;padding:6px}.log{font:10px/1.5 ui-monospace,Consolas,monospace;color:#acbfb0;max-height:130px;overflow:auto;margin-top:6px;overflow-wrap:anywhere}.log div{border-bottom:1px solid #26342c;padding:3px 0}.foot{font-size:10px;color:#9bad9f;margin-top:8px}.check{display:flex;align-items:center;gap:6px;font-size:11px;color:#b8c9bc}.check input{accent-color:#70d69b;margin:0}.warning{color:#e3ba76}
-    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.0 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
+    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.1 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
     <div class="body" id="body"><div class="status"><span class="dot" id="dot"></span><span id="status">Ожидаем клиент</span></div>
     <div class="actions"><button class="start" id="toggle">Включить</button></div>
     <label class="check"><input type="checkbox" id="dry">Тест без применения скиллов и зелий</label>
     <div class="section"><div class="section-title">Группа <span id="numMembers"></span></div><div id="party"></div></div>
     <div class="section"><div class="row"><span class="section-title" style="margin-bottom:0">Мана бишопа</span><span class="num" id="mp"></span></div><div class="bar"><div class="fill mp" id="mpbar" style="width:0%"></div></div>
-    <div class="quiet" id="potioncd" style="margin-top:5px"></div></div>
+    <div class="quiet" id="potioncd" style="margin-top:5px"></div><div class="warning quiet" id="shotWarning" style="margin-top:5px" hidden></div></div>
     <details><summary class="spell-summary">Используемые заклинания</summary><div class="skills" id="skills" style="margin-top:7px"></div></details>
-    <details><summary class="resource-summary">Ресурсы для работы</summary><div class="resources"><div class="resource"><div class="resource-name">Зелья MP</div><strong id="pot">—</strong></div><div class="resource"><div class="resource-name">Spirit Ore</div><strong id="ore">—</strong></div></div><div class="quiet" style="margin-top:6px">Major Heal: 1 Ore · Group Heal: 4 Ore</div></details><div class="req" id="req">Мин. уровень: 40 · полный набор: 76</div>
+    <details><summary class="resource-summary">Ресурсы для работы</summary><div class="resources"><div class="resource"><div class="resource-name">Зелья MP</div><strong id="pot">—</strong></div><div class="resource"><div class="resource-name">Spirit Ore</div><strong id="ore">—</strong></div><div class="resource"><div class="resource-name">Blessed Spiritshot <span id="shotGrade"></span></div><strong id="shots">—</strong></div></div><div id="shotStatus" class="quiet" style="margin-top:5px"></div><div class="quiet" style="margin-top:6px">Major Heal: 1 Ore · Group Heal: 4 Ore</div></details><div class="req" id="req">Мин. уровень: 40 · полный набор: 76</div>
     <details><summary>Настройки лечения</summary><div id="settings" class="settings"></div><button class="reset" id="reset">Вернуть стандартные настройки</button></details>
     <details><summary>Журнал действий</summary><div class="log" id="log"></div></details><div class="foot" id="visibility"></div></div></div>`;
   const $=id=>shadow.getElementById(id);
@@ -69,6 +69,12 @@
     updateParty(s);
     $('mp').textContent=s?`${Math.round(C.pct(s.self.mp,s.self.maxMp))}% · ${s.self.mp}/${s.self.maxMp}`:'—';$('mpbar').style.width=s?C.pct(s.self.mp,s.self.maxMp)+'%':'0%';
     $('pot').textContent=s?.potions??'—';$('ore').textContent=s?.ore??'—';$('req').textContent='Мин. уровень: 40 · полный набор: 76'+(Number.isFinite(s?.self.level)?` · текущий: ${s.self.level}`:'');
+    $('shotGrade').textContent=s?.shots?.grade??'';
+    $('shots').textContent=s?.shots?.count??'—';
+    $('shotStatus').textContent=s?Client.shotStatus(s.shots):'';
+    $('shotStatus').className=s?.shots?.state==='active'?'ready quiet':'warning quiet';
+    $('shotWarning').hidden=!s||s.shots?.state==='active';
+    $('shotWarning').textContent=s?Client.shotStatus(s.shots):'';
     $('potioncd').textContent=s?`Зелье: ${cd(s.potionCooldown)} · Каст: ${s.cast>0?(s.cast/1000).toFixed(2)+' с':'свободен'}`:'';
     for(const [k,state] of skillNodes){const d=s?.skills[k];const enabled=settings.skills[k];state.textContent=!enabled?'Выключен':!d?.level?'Не изучен':cd(d.cooldown);state.className=!enabled||!d?.level?'off':d.ready?'ready':'cool';}
     $('visibility').textContent=document.hidden?'Фоновая вкладка: браузер может замедлять таймеры.':'Старт вручную после каждой загрузки страницы.';

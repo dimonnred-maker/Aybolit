@@ -24,6 +24,14 @@ PASS Dry run never sends game actions
 PASS Stop prevents subsequent requests
 PASS Client change stops automation safely
 PASS Client adapter reads live maps, real IDs, cooldown and item data
+PASS Blessed Spiritshot grade selection: NG D C B A S; ignore other stock
+PASS Auto-shot state matches exact native item ID; no shortcut needed
+PASS No shots, insufficient stock, unsupported grade and missing client API are safe
+PASS Auto-shot request on healthy startup; no spam, confirmed state and re-enable
+PASS Unconfirmed auto-shot retries only after 5 seconds
+PASS Auto-shot request precedes urgent heal without fixed wait
+PASS Empty shots never block healing; dry run never requests auto-shot
+PASS Current cast defers enabling auto-shot, then new weapon grade selects new ID
 
-26 checks passed
+34 checks passed
 Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.
