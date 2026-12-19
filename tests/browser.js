@@ -1,0 +1,48 @@
+/* Optional integration test: opens a synthetic intercepted page; never connects to L2W. */
+'use strict';
+const {chromium}=require('playwright');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');const os=require('node:os');const path=require('node:path');
+(async()=>{
+ const extension=path.resolve(__dirname,'..');const profile=fs.mkdtempSync(path.join(os.tmpdir(),'bishop-test-'));
+ const ctx=await chromium.launchPersistentContext(profile,{...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{channel:'chromium'}),headless:true,ignoreDefaultArgs:['--disable-extensions'],args:['--no-sandbox','--disable-extensions-except='+extension,'--load-extension='+extension],viewport:{width:1280,height:800}});
+ try{
+ const page=ctx.pages()[0]||await ctx.newPage();
+ const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ // All requests intercepted; no game account or network is used.
+ await page.route('**/*',async r=>{
+   if(r.request().url()!=='https://l2w.io/')return r.abort();
+   await r.fulfill({contentType:'text/html',body:`<!DOCTYPE html><html><head><title>Bishop mock</title></head><body style="background:#19251c;color:#fff;font:20px system-ui"><p>Локальный тест интерфейса — имитация клиента</p><script>
+    const me={objectId:10,name:'Бишоп Test',curHp:3570,maxHp:3570,curMp:3762,maxMp:3762,x:0,y:0,z:0,castSpd:532};
+    const tank={objectId:20,name:'Танк Test',curHp:3600,maxHp:6000,curMp:500,maxMp:1000};
+    let target=20;window.mockCalls=[];
+    const gui={knownSkills:new Map([[1401,11],[1218,33],[1402,5],[1258,4],[1335,1],[1271,1]]),skillCoolTimes:new Map(),gauges:new Map(),deps:{clock:{getCurrentTime:()=>performance.now()}}};
+    const n={actors:{userInfo:me,inWorld:true,objects:new Map()},community:{partyMembers:new Map([[20,tank]]),partyPositions:new Map([[20,{x:300,y:0,z:0}]])},items:{inventory:new Map([[99,{itemId:9681,objectId:99,count:7}],[100,{itemId:3031,count:50}],[101,{itemId:8874,count:30}]]),sharedItemReuse:new Map(),skills:new Map([...gui.knownSkills].map(([id,level])=>[id,{id,level,isPassive:false}]))},combat:{useSkill(id){mockCalls.push(['cast',id]);gui.gauges.set(0,{remaining:120,startedAt:performance.now()});setTimeout(()=>{gui.gauges.delete(0);setTimeout(()=>tank.curHp=Math.min(6000,tank.curHp+2000),40);},120);}},getTargetId:()=>target,requestPartyMemberAction(id){mockCalls.push(['target',id]);target=id;},useItem(id){mockCalls.push(['item',id]);},ui:{getStrings:()=>({skillInfos:{}})}};
+    window.mockClient={n,gui,me,tank};window.renderManager={manGame:{manNetwork:n,manGUI:gui}};
+   </script></body></html>`});
+ });
+ await page.goto('https://l2w.io/');
+ const panel=page.locator('#bishop-helper-v01');await panel.waitFor({timeout:15000});
+ await panel.getByRole('button',{name:'Включить'}).waitFor();
+ await page.waitForTimeout(300);
+ assert.equal(await panel.locator('#numMembers').textContent(),'· 2');
+ assert.match(await panel.locator('#party').textContent(),/Танк Test/);
+ await panel.locator('#dry').check();await panel.getByRole('button',{name:'Включить'}).click();await page.waitForTimeout(300);
+ assert.match(await panel.locator('#status').textContent(),/Симуляция/);assert.deepEqual(await page.evaluate(()=>window.mockCalls),[]);
+ await panel.getByRole('button',{name:'Выключить'}).click();await panel.locator('#dry').uncheck();
+ await panel.getByRole('button',{name:'Включить'}).click();await page.waitForTimeout(1500);
+ const calls=await page.evaluate(()=>window.mockCalls);
+ assert.equal(calls.filter(x=>x[0]==='cast').length,2);assert.equal(await page.evaluate(()=>window.mockClient.tank.curHp),6000);
+ await panel.getByRole('button',{name:'Выключить'}).click();
+ // Settings, collapse, and restart without auto-running.
+ await panel.getByText('Настройки лечения',{exact:true}).click();
+ await panel.getByText('Окончание лечения (%)',{exact:true}).locator('..').locator('input').fill('94');
+ await panel.getByText('Окончание лечения (%)',{exact:true}).locator('..').locator('input').press('Tab');
+ assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('bishop-helper-v01-settings')).finish),94);
+ await panel.getByText('Настройки лечения',{exact:true}).click();
+ await panel.locator('#fold').click();assert(!(await panel.locator('#window').isVisible()));assert(await panel.locator('#mini').isVisible());await panel.locator('#mini').click();assert(await panel.locator('#window').isVisible());
+ if(process.env.BISHOP_SCREENSHOT)await page.screenshot({path:process.env.BISHOP_SCREENSHOT});
+ await page.reload();await panel.waitFor();assert.equal(await panel.locator('#toggle').textContent(),'Включить');
+ assert.deepEqual(errors,[]);console.log('PASS Chromium extension loaded; UI, dry run, healing loop, settings persistence, collapse and safe reload verified on synthetic page.');
+ }finally{await ctx.close();fs.rmSync(profile,{recursive:true,force:true});}
+})().catch(e=>{console.error(e);process.exitCode=1;});

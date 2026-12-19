@@ -1,0 +1,28 @@
+PASS No healing at 80% or above prior to activation
+PASS Start below 80%, keep healing through 89%, stop at 95%
+PASS Single urgent patient gets quick heal
+PASS Heals self if most injured
+PASS Major group on two wounded patients
+PASS Mass healing includes bishop and ignores out-of-range members
+PASS Restore advantageous for large HP tank
+PASS Restore not preferred if cooling down
+PASS Restore not chosen if projected damage dangerous
+PASS Weighted Balance Life only when safe
+PASS Benediction in group emergency at low MP, not at exactly 25%
+PASS No ore uses Greater Battle Heal instead
+PASS Never heal corpses or unknown coordinates
+PASS Single-target range limit 600
+PASS Potion at 60% inclusive, not during reuse or if empty
+PASS Item reuse based on receivedAt, old record expires
+PASS No cast before target confirmation; single request per phase
+PASS End of gauge immediately enables another injured target without fixed delay
+PASS Lagging health update does not trigger redundant cast
+PASS Continues after HP update above 80 but below 95
+PASS Potion request once, no spam before confirmation
+PASS No potion during an ongoing cast; stop on death
+PASS Dry run never sends game actions
+PASS Stop prevents subsequent requests
+PASS Client change stops automation safely
+PASS Client adapter reads live maps, real IDs, cooldown and item data
+
+26 checks passed

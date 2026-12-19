@@ -1,0 +1,50 @@
+'use strict';
+const assert=require('node:assert/strict');
+const C=require('../core.js');
+const {Adapter,Controller,itemCooldown,distance}=require('../client.js');
+const conf=C.config();
+let passed=0;
+function test(name,fn){try{fn();console.log('PASS',name);passed++;}catch(e){console.error('FAIL',name,e);process.exitCode=1;}}
+function person(id,hp,maxHp=5000,extra={}){return {id,name:'Player '+id,hp,maxHp,mp:4000,maxMp:4000,distance:id===1?0:100,self:id===1,dead:false,...extra};}
+function snapshot(group=[person(1,5000),person(2,5000)],extra={}){
+  const skills=Object.fromEntries(Object.entries(C.SKILLS).map(([k,v])=>[k,{level:1,ready:true,cooldown:0,mp:v.mp,heal:v.heal,time:v.time,cdStart:null}]));
+  return {self:group[0],group,skills,ore:300,potions:10,holyWater:30,cast:0,castStart:null,target:2,game:{},network:{},potionCooldown:0,potionObjectId:44,potionReceived:null,...extra};
+}
+function decide(s,active=new Set(),c=conf){const a=C.updateActive(s.group,active,c);return C.choose(s,a,c);}
+function fake(initial){let t=0,s=initial;const requests=[];const a={capture:()=>s,select:(_s,id)=>requests.push(['target',id]),cast:(_s,id)=>requests.push(['cast',id]),drink:()=>requests.push(['potion'])};const ctrl=new Controller(a,conf,()=>t);return {ctrl,requests,s,step(ms=50){t+=ms;ctrl.tick();},replace(group){s.group=group;s.self=group[0];},now:()=>t};}
+
+test('No healing at 80% or above prior to activation',()=>assert.equal(decide(snapshot([person(1,5000),person(2,4000)])),null));
+test('Start below 80%, keep healing through 89%, stop at 95%',()=>{
+ let a=C.updateActive([person(1,5000),person(2,3750)],new Set(),conf);assert(a.has(2));
+ let s=snapshot([person(1,5000),person(2,4450)]);assert.equal(decide(s,a).key,'major');
+ a=C.updateActive([person(1,5000),person(2,4750)],a,conf);assert(!a.has(2));assert.equal(decide(snapshot([person(1,5000),person(2,4750)]),a),null);
+});
+test('Single urgent patient gets quick heal',()=>{let s=snapshot([person(1,4000),person(2,1700)]);assert.equal(decide(s).key,'battle');});
+test('Heals self if most injured',()=>{let s=snapshot([person(1,3000),person(2,5000)]);assert.equal(decide(s).targetId,1);});
+test('Major group on two wounded patients',()=>{let s=snapshot([person(1,3000),person(2,3000)]);assert.equal(decide(s).key,'group');});
+test('Mass healing includes bishop and ignores out-of-range members',()=>{let s=snapshot([person(1,3000),person(2,3000,5000,{distance:741}),person(3,3000,5000,{distance:730})]);let a=decide(s);assert.equal(a.key,'group');assert.deepEqual(a.affected,[1,3]);});
+test('Restore advantageous for large HP tank',()=>{let s=snapshot([person(1,5000),person(2,7000,12000)]);assert.equal(decide(s).key,'restore');});
+test('Restore not preferred if cooling down',()=>{let s=snapshot([person(1,5000),person(2,7000,12000)]);s.skills.restore.ready=false;assert.equal(decide(s).key,'major');});
+test('Restore not chosen if projected damage dangerous',()=>{let s=snapshot([person(1,5000),person(2,7000,12000,{lossRate:1000})]);assert.equal(decide(s).key,'major');});
+test('Weighted Balance Life only when safe',()=>{let s=snapshot([person(1,5000),person(2,1000)]);assert.equal(decide(s).key,'balance');s=snapshot([person(1,2000),person(2,500)]);assert.equal(decide(s).key,'battle');});
+test('Benediction in group emergency at low MP, not at exactly 25%',()=>{let s=snapshot([person(1,2000,5000,{mp:500,maxMp:4000}),person(2,1000)]);assert.equal(decide(s).key,'bene');s.self.mp=1000;assert.notEqual(decide(s).key,'bene');});
+test('No ore uses Greater Battle Heal instead',()=>{let s=snapshot([person(1,5000),person(2,3500)],{ore:0});assert.equal(decide(s).key,'battle');});
+test('Never heal corpses or unknown coordinates',()=>{let s=snapshot([person(1,5000),person(2,0),person(3,1000,5000,{distance:null})]);assert.equal(decide(s),null);});
+test('Single-target range limit 600',()=>{let s=snapshot([person(1,5000),person(2,3000,5000,{distance:601})]);assert.equal(decide(s),null);s.group[1].distance=600;assert.equal(decide(s).targetId,2);});
+test('Potion at 60% inclusive, not during reuse or if empty',()=>{let s=snapshot([person(1,5000,5000,{mp:2400,maxMp:4000})]);assert(C.potionNeeded(s,conf));s.potionCooldown=10;assert(!C.potionNeeded(s,conf));s.potionCooldown=0;s.self.mp=2401;assert(!C.potionNeeded(s,conf));s.self.mp=2400;s.potions=0;assert(!C.potionNeeded(s,conf));});
+test('Item reuse based on receivedAt, old record expires',()=>{let m=new Map([[9681,{remainingSeconds:20,receivedAt:1000}]]);assert.equal(itemCooldown(m,9681,11000),10000);assert.equal(itemCooldown(m,9681,21000),0);assert.equal(distance({x:0,y:0,z:0},{x:600,y:0,z:0}),600);});
+test('No cast before target confirmation; single request per phase',()=>{let f=fake(snapshot([person(1,5000),person(2,3500)],{target:0}));assert(f.ctrl.start(false,false));f.step();f.step();assert.deepEqual(f.requests,[['target',2]]);f.s.target=2;f.step();f.step();assert.deepEqual(f.requests,[['target',2],['cast',1401]]);});
+test('End of gauge immediately enables another injured target without fixed delay',()=>{let f=fake(snapshot([person(1,5000),person(2,3500),person(3,5000)]));f.ctrl.start(false,false);f.step();f.s.cast=3000;f.s.castStart=100;f.step();f.s.group[2].hp=1600;f.step();assert.equal(f.requests.length,1);f.s.cast=0;f.step();assert.deepEqual(f.requests,[['cast',1401],['target',3]]);});
+test('Lagging health update does not trigger redundant cast',()=>{let f=fake(snapshot([person(1,5000),person(2,3900)]));f.ctrl.start(false,false);f.step();f.s.cast=3000;f.s.castStart=100;f.step();f.s.cast=0;f.step();assert.equal(f.requests.length,1);f.s.group[1].hp=4888;f.step();assert.equal(f.requests.length,1);assert(!f.ctrl.active.has(2));});
+test('Continues after HP update above 80 but below 95',()=>{let f=fake(snapshot([person(1,5000),person(2,3200)]));f.ctrl.start(false,false);f.step();f.s.cast=3000;f.s.castStart=100;f.step();f.s.cast=0;f.step();f.s.group[1].hp=4188;f.step();assert.deepEqual(f.requests,[['cast',1401],['cast',1401]]);});
+test('Potion request once, no spam before confirmation',()=>{let f=fake(snapshot([person(1,5000,5000,{mp:2000})]));f.ctrl.start(false,false);f.step();f.step();f.step();assert.deepEqual(f.requests,[['potion']]);f.s.potions=9;f.s.potionCooldown=20000;f.s.potionReceived=200;f.step();assert.equal(f.requests.length,1);});
+test('No potion during an ongoing cast; stop on death',()=>{let f=fake(snapshot([person(1,5000,5000,{mp:2000})],{cast:1000}));f.ctrl.start(false,false);f.step();assert.equal(f.requests.length,0);f.s.self.hp=0;f.step();assert(!f.ctrl.running);});
+test('Dry run never sends game actions',()=>{let f=fake(snapshot([person(1,5000,5000,{mp:2000}),person(2,3000)]));f.ctrl.start(true,false);f.step();assert.equal(f.requests.length,0);assert.match(f.ctrl.status,/Симуляция/);});
+test('Stop prevents subsequent requests',()=>{let f=fake(snapshot([person(1,5000),person(2,3000)]));f.ctrl.start(false,false);f.ctrl.stop();f.step();assert.equal(f.requests.length,0);});
+test('Client change stops automation safely',()=>{let f=fake(snapshot());f.ctrl.start(false,false);f.s.game={};f.step();assert(!f.ctrl.running);});
+test('Client adapter reads live maps, real IDs, cooldown and item data',()=>{
+ const me={objectId:10,name:'Other Bishop',curHp:3570,maxHp:3570,curMp:1800,maxMp:3762,x:0,y:0,z:0,castSpd:532};
+ const g={manNetwork:{actors:{userInfo:me,inWorld:true,objects:new Map()},community:{partyMembers:new Map([[20,{objectId:20,name:'Tank',curHp:3000,maxHp:6000,curMp:500,maxMp:1000}]]),partyPositions:new Map([[20,{x:300,y:0,z:0}]])},items:{inventory:new Map([[99,{itemId:9681,objectId:99,count:7}],[100,{itemId:3031,count:50}]]),sharedItemReuse:new Map([[9681,{remainingSeconds:20,receivedAt:1000}]]),skills:new Map([[1401,{id:1401,level:11,isPassive:false}]])},combat:{useSkill(){}},getTargetId:()=>20,requestPartyMemberAction(){},useItem(){},ui:{getStrings:()=>({skillInfos:{'1401:11':{mpConsume:80,description:'Power 946.'}}})}},manGUI:{knownSkills:new Map([[1401,11]]),skillCoolTimes:new Map([['1401:11',{endsAt:3000,startedAt:1000}]]),gauges:new Map([[0,{remaining:3000,startedAt:1000}]]),deps:{clock:{getCurrentTime:()=>2000}}}};
+ const s=new Adapter(()=>g,()=>11000).capture();assert.equal(s.self.name,'Other Bishop');assert.equal(s.group[1].distance,300);assert.equal(s.skills.major.cooldown,1000);assert.equal(s.cast,2000);assert.equal(s.potionCooldown,10000);assert.equal(s.potionObjectId,99);assert.equal(s.ore,50);assert(!s.skills.battle.ready);
+});
+console.log(`\n${passed} checks passed`);

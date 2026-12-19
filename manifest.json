@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "Aybolit",
+  "version": "0.1.0",
+  "description": "Помощник бишопа: лечение группы, откаты и восстановление MP в L2W.io.",
+  "content_scripts": [
+    {
+      "matches": [
+        "https://l2w.io/*",
+        "https://*.l2w.io/*"
+      ],
+      "js": [
+        "core.js",
+        "client.js",
+        "panel.js"
+      ],
+      "run_at": "document_idle",
+      "world": "MAIN"
+    }
+  ],
+  "minimum_chrome_version": "111"
+}

@@ -1,0 +1,212 @@
+/* Aybolit v0.1 — client adapter and non-overlapping action state machine. */
+(function (root, factory) {
+  const core = typeof window === 'undefined' && typeof module !== 'undefined' && module.exports ? require('./core.js') : root.__BishopHelperCore;
+  const api = factory(core);
+  if (typeof window === 'undefined' && typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.__BishopHelperClient = api;
+})(globalThis, function (C) {
+  'use strict';
+  const {SKILLS,ITEMS} = C;
+  const finite = Number.isFinite;
+  const nowDefault = () => performance.now();
+  const num = (n, fallback=0) => finite(n) ? n : fallback;
+  function itemCount(inv, id) { return [...inv.values()].filter(i=>i.itemId===id && i.count>0).reduce((a,i)=>a+i.count,0); }
+  function itemCooldown(reuse,id,now) {
+    const cd = reuse.get(id);
+    if (!cd) return 0;
+    if (!finite(cd.remainingSeconds) || !finite(cd.receivedAt)) return null;
+    return Math.max(0, cd.remainingSeconds*1000-(now-cd.receivedAt));
+  }
+  function vitals(p, self, distance, actor) {
+    return { id:p.objectId, name:p.name || String(p.objectId), self, distance,
+      hp:p.curHp, maxHp:p.maxHp, mp:p.curMp, maxMp:p.maxMp, cp:p.curCp,maxCp:p.maxCp,
+      dead: Boolean(p.isAlikeDead || p.isDead || actor?.isDead), classId:p.classId, level:p.level };
+  }
+  function distance(a,b) {
+    if (!a || !b || ![a.x,a.y,a.z,b.x,b.y,b.z].every(finite)) return null;
+    return Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
+  }
+  class Adapter {
+    constructor(getGame = ()=>globalThis.renderManager?.manGame, now=nowDefault) { this.getGame=getGame; this.now=now; }
+    capture() {
+      const g = this.getGame(), n=g?.manNetwork, u=g?.manGUI, me=n?.actors?.userInfo;
+      if (!n?.actors?.inWorld || !me?.objectId || !(n.community?.partyMembers instanceof Map) || !(n.community?.partyPositions instanceof Map) ||
+          !(n.items?.inventory instanceof Map) || !(n.items?.sharedItemReuse instanceof Map) || !(n.items?.skills instanceof Map) ||
+          !(u?.knownSkills instanceof Map) || !(u.skillCoolTimes instanceof Map) || !(u.gauges instanceof Map) ||
+          typeof u.deps?.clock?.getCurrentTime !== 'function' || typeof n.combat?.useSkill !== 'function' ||
+          typeof n.getTargetId !== 'function' || typeof n.requestPartyMemberAction !== 'function' || typeof n.useItem !== 'function') return null;
+      if (![me.curHp,me.maxHp,me.curMp,me.maxMp].every(finite) || me.maxHp<=0 || me.maxMp<=0) return null;
+      const gameNow=u.deps.clock.getCurrentTime();
+      if (!finite(gameNow)) return null;
+      const gauge=u.gauges.get(0);
+      if (gauge && ![gauge.remaining,gauge.startedAt].every(finite)) return null;
+      const cast = gauge ? Math.max(0,gauge.remaining-(gameNow-gauge.startedAt)) : 0;
+      const group = [vitals(me,true,0)];
+      for (const p of n.community.partyMembers.values()) {
+        if (p.objectId===me.objectId || !p.objectId || ![p.curHp,p.maxHp].every(finite) || p.maxHp<=0) continue;
+        const pos = n.community.partyPositions.get(p.objectId);
+        group.push(vitals(p,false,distance(me,pos),n.actors.objects?.get(p.objectId)));
+      }
+      let strings;
+      try { strings=n.ui?.getStrings?.(); } catch { /* game resources may still be loading */ }
+      const skills={};
+      for (const [k,d] of Object.entries(SKILLS)) {
+        const level = u.knownSkills.get(d.id), learned=n.items.skills.get(d.id);
+        if (!level || !learned || learned.isPassive) { skills[k]={level:0,ready:false,cooldown:null,mp:d.mp,heal:d.heal,time:d.time}; continue; }
+        const cd = u.skillCoolTimes.get(`${d.id}:${level}`);
+        const cooldown = cd ? (finite(cd.endsAt)?Math.max(0,cd.endsAt-gameNow):null) : 0;
+        const info=strings?.skillInfos?.[`${d.id}:${level}`];
+        const power=Number(info?.description?.match(/\bPower\s+(\d+(?:\.\d+)?)/i)?.[1]);
+        const estimatedHeal = power>0 && d.power>0 ? Math.round(power + (d.heal-d.power)) : d.heal;
+        // Only a planning estimate. Real cast timing is always read from gauge 0.
+        const ratio=me.castSpd>0?532/me.castSpd:1;
+        const time=d.time*ratio; // all measured on this client at 532 Cast Speed
+        skills[k]={level,ready:cooldown===0,cooldown,mp:finite(info?.mpConsume)&&info.mpConsume>=0?info.mpConsume:d.mp,
+          heal:estimatedHeal,time,cdStart:cd?.startedAt??null};
+      }
+      const inv=n.items.inventory, pot=[...inv.values()].find(i=>i.itemId===ITEMS.mana && i.count>0);
+      const pc=n.items.sharedItemReuse.get(ITEMS.mana);
+      return {game:g,network:n, self:group[0],group,skills,cast,castStart:gauge?.startedAt??null,target:n.getTargetId(),
+        castSpd:me.castSpd, ore:itemCount(inv,ITEMS.ore), potions:itemCount(inv,ITEMS.mana), holyWater:itemCount(inv,ITEMS.holyWater),
+        potionObjectId:pot?.objectId??null,potionCooldown:itemCooldown(n.items.sharedItemReuse,ITEMS.mana,this.now()),potionReceived:pc?.receivedAt??null};
+    }
+    select(s,id) { s.network.requestPartyMemberAction(id,false,false); }
+    cast(s,id) { s.network.combat.useSkill(id); }
+    drink(s) { s.network.useItem(s.potionObjectId); }
+  }
+  const POLL=50, TARGET_TIMEOUT=1800, START_TIMEOUT=2200, POTION_TIMEOUT=1800, HP_TIMEOUT=450, RETRY_TIMEOUT=1800;
+  class Controller {
+    constructor(adapter,settings=C.DEFAULTS,now=nowDefault) {
+      this.adapter=adapter;this.config=C.config(settings);this.now=now;
+      this.running=false;this.dry=false;this.active=new Set();this.settling=new Map();this.blocked=new Map();this.loss=new Map();
+      this.pending=null;this.last=null;this.logs=[];this.status='Остановлен';this.timer=null;this.errors=0;
+    }
+    log(line) { this.logs.unshift({time:new Date().toLocaleTimeString('ru-RU'),line}); if(this.logs.length>35)this.logs.length=35; }
+    setConfig(settings) { this.config=C.config(settings); }
+    start(dry=false,autoTimer=true) {
+      if (this.running) return true;
+      let s;
+      try { s=this.adapter.capture(); } catch(e) { this.status='Ошибка чтения клиента';this.log(String(e));return false; }
+      if (!s || !C.alive(s.self)) { this.status='Войди живым персонажем в игру';return false; }
+      if (!Object.values(s.skills).some(d=>d.level>0)) { this.status='Лечащие скиллы не найдены';return false; }
+      this.running=true;this.dry=dry;this.game=s.game;this.character=s.self.id;this.active=new Set();this.loss.clear();this.blocked.clear();this.settling.clear();this.pending=null;this.errors=0;this.last=s;
+      this.log(dry?'Симуляция: команды не отправляются':'Лечение включено');
+      this.status=dry?'Симуляция':'Активен';
+      if(autoTimer)this.timer=setInterval(()=>this.tick(),POLL);
+      return true;
+    }
+    stop(reason='Остановлен') {
+      clearInterval(this.timer);this.timer=null;this.running=false;this.pending=null;this.settling.clear();this.active.clear();this.blocked.clear();this.status=reason;this.log(reason);
+    }
+    fail(action,reason) {
+      this.log(reason); const t=this.now(); this.pending=null; this.errors++;
+      if (action?.type==='heal') this.blocked.set(action.key+':'+(action.targetId??'*'),t+RETRY_TIMEOUT);
+      else this.blocked.set('potion',t+RETRY_TIMEOUT);
+      this.status=reason;
+      if(this.errors>=5)this.stop('Остановлен: 5 неподтверждённых действий подряд');
+    }
+    updateLoss(s,t) {
+      const present=new Set(s.group.map(p=>p.id));
+      for(const id of this.loss.keys())if(!present.has(id))this.loss.delete(id);
+      for(const p of s.group) {
+        let v=this.loss.get(p.id);
+        if(!v)v={hp:p.hp,at:t,rate:0,rateAt:t};
+        v.rate*=Math.exp(-Math.max(0,t-v.rateAt)/3000);v.rateAt=t;
+        if(p.hp!==v.hp) {
+          if(p.hp<v.hp && !this.settling.has(p.id))v.rate=Math.max(v.rate,(v.hp-p.hp)*1000/Math.max(750,t-v.at));
+          v.hp=p.hp;v.at=t;
+        }
+        p.lossRate=v.rate;this.loss.set(p.id,v);
+      }
+    }
+    tick() {
+      if(!this.running)return;
+      try { this.step(); } catch(e) { this.stop('Остановлен: ошибка клиента');this.log(String(e?.message??e)); }
+    }
+    step() {
+      const t=this.now(), s=this.adapter.capture();
+      if(!s || s.game!==this.game || s.self.id!==this.character) { this.stop('Остановлен: клиент или персонаж сменился');return; }
+      this.last=s;
+      if(!C.alive(s.self)){this.stop('Остановлен: бишоп погиб');return;}
+      this.updateLoss(s,t);
+      for(const [k,until] of this.blocked)if(t>=until)this.blocked.delete(k);
+      this.active=C.updateActive(s.group,this.active,this.config);
+      // A completed gauge can precede the HP packet. Suppress only affected patients;
+      // other injured characters are still eligible immediately.
+      for(const [id,q] of this.settling){
+        const p=s.group.find(x=>x.id===id);
+        if(C.alive(p) && q.balance && p.hp<q.hp && C.pct(p.hp,p.maxHp)<this.config.finish)this.active.add(id);
+        if(!C.alive(p) || t>=q.until || (!q.balance && p.hp>=p.maxHp*this.config.finish/100) || Math.abs(p.hp-q.hp)>=q.minChange)
+          this.settling.delete(id);
+      }
+      const choose=()=>C.choose(s,this.active,this.config,new Set(this.blocked.keys()),new Set(this.settling.keys()));
+      if(this.dry){
+        const a=choose();this.status=a?`Симуляция: ${SKILLS[a.key].name} — ${s.group.find(p=>p.id===a.targetId)?.name??a.reason}`:
+          C.potionNeeded(s,this.config)?'Симуляция: зелье маны':'Симуляция: ожидание';return;
+      }
+      const q=this.pending;
+      if(q?.phase==='potion'){
+        if(s.potions<q.count || (s.potionReceived!==null && s.potionReceived!==q.received)) {
+          this.pending=null;this.errors=0;this.log('Зелье маны подтверждено');
+        }else if(t>=q.until)this.fail(q.action,'Зелье: нет подтверждения');
+        else {this.status='Ожидаем подтверждение зелья';return;}
+      } else if(q?.phase==='target'){
+        if(s.target===q.action.targetId){
+          this.pending=null;const a=choose();
+          if(a && a.targetId===s.target && s.cast===0){this.sendHeal(s,a,t);return;}
+          // Situation changed while waiting; recompute, not a stale queued cast.
+        }else if(t>=q.until)this.fail(q.action,'Цель не подтвердилась');
+        else {this.status='Выбор цели';return;}
+      } else if(q?.phase==='start'){
+        if(s.cast>0 && s.castStart!==q.gaugeBefore){q.phase='casting';q.until=t+Math.max(30000,s.cast+5000);q.baseline=this.baseline(s,q.action);this.status=`Каст: ${SKILLS[q.action.key].name}`;return;}
+        const state=s.skills[q.action.key];
+        // In a throttled tab a complete short cast may have happened between ticks.
+        if(s.cast===0 && state?.cdStart!==null && state?.cdStart!==q.cdBefore){this.finish(s,q,t);}
+        else if(t>=q.until)this.fail(q.action,`Нет начала каста: ${SKILLS[q.action.key].name}`);
+        else {this.status=`Ожидаем начало: ${SKILLS[q.action.key].name}`;return;}
+      } else if(q?.phase==='casting'){
+        if(s.cast>0){if(t>=q.until){this.stop('Остановлен: индикатор каста завис');return;}
+          q.baseline=this.baseline(s,q.action);this.status=`Каст: ${SKILLS[q.action.key].name}`;return;}
+        this.finish(s,q,t);
+      }
+      if(!this.running)return;
+      if(s.cast>0){this.status='Идёт текущий каст';return;}
+      const a=choose();
+      // Never spend a potion before a selected Benediction in an emergency.
+      if(a?.key!=='bene' && C.potionNeeded(s,this.config) && !this.blocked.has('potion') && s.potionObjectId){
+        this.pending={phase:'potion',action:{type:'potion'},count:s.potions,received:s.potionReceived,until:t+POTION_TIMEOUT};
+        this.adapter.drink(s);this.log('Запрос: Превосходное зелье маны');this.status='Используем зелье маны';return;
+      }
+      if(!a){this.status=this.settling.size?'Уточняем результат лечения':this.active.size?'Ожидание доступного хила':'Группа здорова';return;}
+      if(a.targetId!==null && s.target!==a.targetId){
+        this.pending={phase:'target',action:a,until:t+TARGET_TIMEOUT};this.adapter.select(s,a.targetId);this.status='Выбор цели';return;
+      }
+      this.sendHeal(s,a,t);
+    }
+    baseline(s,a){return new Map(s.group.filter(p=>a.affected.includes(p.id)).map(p=>[p.id,p.hp]));}
+    sendHeal(s,a,t){
+      if(s.cast!==0 || !s.skills[a.key]?.ready || (a.targetId!==null&&s.target!==a.targetId))return;
+      for(const id of a.affected){const p=s.group.find(p=>p.id===id);if(C.alive(p)&&C.pct(p.hp,p.maxHp)<this.config.finish&&(this.active.has(id)||C.pct(p.hp,p.maxHp)<this.config.groupStart||a.key==='balance'||a.key==='bene'))this.active.add(id);}
+      this.pending={phase:'start',action:a,until:t+START_TIMEOUT,gaugeBefore:s.castStart,cdBefore:s.skills[a.key].cdStart,baseline:this.baseline(s,a)};
+      this.adapter.cast(s,a.skillId);
+      const target=s.group.find(p=>p.id===a.targetId);
+      this.log(`${SKILLS[a.key].name}${target?' → '+target.name:' · '+a.reason}`);
+      this.status=`Запрос: ${SKILLS[a.key].name}`;
+    }
+    finish(s,q,t){
+      this.pending=null;this.errors=0;
+      for(const [id,hp] of q.baseline){
+        const p=s.group.find(p=>p.id===id);if(!C.alive(p))continue;
+        const estimated=q.action.key==='restore'?p.maxHp*0.3:q.action.key==='balance'||q.action.key==='bene'?p.maxHp*0.2:(s.skills[q.action.key]?.heal||500);
+        const minChange=Math.max(50,Math.min(estimated*0.15,Math.abs(p.maxHp-hp)*0.45));
+        const balance=q.action.key==='balance';
+        if(balance && p.hp<hp && C.pct(p.hp,p.maxHp)<this.config.finish)this.active.add(id);
+        if(Math.abs(p.hp-hp)<minChange && (balance || C.pct(p.hp,p.maxHp)<this.config.finish))
+          this.settling.set(id,{hp,until:t+HP_TIMEOUT,minChange,balance});
+      }
+      this.log(`${SKILLS[q.action.key].name}: индикатор завершён`);
+    }
+    peek(){try{return this.adapter.capture();}catch{return null;}}
+  }
+  return {Adapter,Controller,itemCount,itemCooldown,distance,POLL};
+});
