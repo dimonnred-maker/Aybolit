@@ -12,13 +12,17 @@
     restore: { id: 1258, name: 'Restore Life',        mp: 159, power: 0,    heal: 0,   time: 5007, ore: 0, group: false },
     group:   { id: 1402, name: 'Major Group Heal',    mp: 239, power: 1170, heal: 1212,time: 4381, ore: 4, group: true },
     balance: { id: 1335, name: 'Balance Life',        mp: 123, power: 0,    heal: 0,   time: 3129, ore: 0, group: true },
-    bene:    { id: 1271, name: 'Benediction',         mp: 214, power: 0,    heal: 0,   time: 4381, ore: 0, group: true }
+    bene:    { id: 1271, name: 'Benediction',         mp: 214, power: 0,    heal: 0,   time: 4381, ore: 0, group: true },
+    cleanse: {id:1409,name:'Cleanse',mp:58,power:0,heal:0,time:2503,ore:0,water:1},
+    purify: {id:1018,name:'Purify',mp:55,power:0,heal:0,time:2503,ore:0},
+    vitalize: {id:1020,name:'Vitalize',mp:144,power:780,heal:780,time:3129,ore:0},
+    prayer: {id:1307,name:'Prayer',mp:272,power:0,heal:0,time:2503,ore:0,group:true}
   });
-  const DEFAULTS = Object.freeze({ start: 78, startMax:90, finish: 95, finishMax:100, emergency: 50, emergencyMax:65, restoreDeficit: 30,
+  const DEFAULTS = Object.freeze({ start: 78, startMax:90, finish: 95, finishMax:100, emergency: 50, emergencyMax:65, restoreDeficit: 30, restoreDeficitMax:40,
     groupStart: 78, groupStartMax:90, groupMin: 2, balanceCritical: 30, balanceSafe: 45, beneCritical: 25,
     potionMp: 60, potionMpMax:70, singleRange: 600, groupRange: 740,
     skills: Object.freeze(Object.fromEntries(Object.keys(SKILLS).map(k => [k,true]))), potion: true });
-  const RANGE_KEYS=Object.freeze(['start','finish','emergency','groupStart','potionMp']);
+  const RANGE_KEYS=Object.freeze(['start','finish','emergency','groupStart','potionMp','restoreDeficit']);
   const finite = Number.isFinite;
   const pct = (hp, max) => max > 0 ? 100 * hp / max : 0;
   const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo,x));
@@ -39,6 +43,8 @@
     normalize('potionMp');
     c.groupMin = Math.round(clamp(c.groupMin,2,9));
     c.restoreDeficit = clamp(c.restoreDeficit, 30, 99);
+    c.restoreDeficitMax = clamp(c.restoreDeficitMax,30,99);
+    normalize('restoreDeficit',99);
     c.balanceCritical = clamp(c.balanceCritical,1,c.start);
     c.balanceSafe = clamp(c.balanceSafe,c.balanceCritical,100);
     c.beneCritical = clamp(c.beneCritical,1,c.start);
@@ -134,9 +140,99 @@
     }
     return null;
   }
+  // Exact whitelist verified against all 436 original client dictionary records.
+  const CATEGORIES=Object.freeze({
+    silence:Object.freeze([1064,1246,3074,3078,3093,3106,3121,3197,3590,4098,5176]),
+    doom:Object.freeze([437,1336,3094,3107,3122,3198,5177]),
+    fear:Object.freeze([1376,3090,3103,3118,3194,4108,4689,5092,5173,5203]),
+    paralysis:Object.freeze([279,1170,3075,3079,3088,3101,3116,3192,4063,4064,4117,4118,4164,4189,4205,4319,4620,5171]),
+    poison:Object.freeze([84,103,129,1095,1167,1168,1209,3024,3040,3041,3061,3062,3091,3104,3119,3195,4035,4036,4052,4082,4148,4182,4198,4243,4320,4582,4606,4649,5086,5174]),
+    bleed:Object.freeze([96,223,1237,3005,3020,3021,3052,3053,3054,3055,3092,3105,3120,3196,4088,4149,4188,4204,4579,4596,4597,4598,4615,5175])
+  });
+  function classify(effect,info){
+    if(info?.isDebuff!==true || !effect || !finite(effect.id)||!finite(effect.level))return null;
+    for(const [k,ids] of Object.entries(CATEGORIES))if(ids.includes(effect.id))return k;
+    return null;
+  }
+  const direct=k=>['silence','doom','fear'].includes(k);
+  class Effects {
+    constructor(){this.entries=new Map();this.serial=0;this.stabilize=new Set();this.stabilized=new Set();}
+    update(group){
+      const ids=new Set(group.map(p=>p.id));
+      for(const [key,e] of this.entries)if(!ids.has(e.target))this.entries.delete(key);
+      for(const p of group){
+        if(!Array.isArray(p.effects))continue;
+        const seen=new Set();
+        for(const x of p.effects){
+          if(!CATEGORIES[x.category]?.includes(x.id))continue;
+          const key=p.id+':'+x.id+':'+x.level;seen.add(key);
+          let e=this.entries.get(key);
+          if(!e || (finite(x.duration)&&finite(e.duration)&&x.duration>e.duration+1)){
+            e={key,target:p.id,generation:++this.serial,category:x.category,tries:0,cleanse:0,until:0};
+            this.entries.set(key,e);
+          }
+          e.duration=x.duration;
+        }
+        for(const [key,e] of this.entries)if(e.target===p.id&&!seen.has(key))this.entries.delete(key);
+      }
+      for(const set of [this.stabilize,this.stabilized])for(const id of set)if(!ids.has(id))set.delete(id);
+      for(const p of group){
+        const h=pct(p.hp,p.maxHp),has=this.for(p).length>0;
+        if(!alive(p)||(Array.isArray(p.effects)&&!has)){this.stabilize.delete(p.id);this.stabilized.delete(p.id);}
+        else if(h>=50&&this.stabilize.delete(p.id))this.stabilized.add(p.id);
+        else if(h<30&&has){this.stabilize.add(p.id);this.stabilized.delete(p.id);}
+      }
+    }
+    for(p){return Array.isArray(p.effects)?[...this.entries.values()].filter(e=>e.target===p.id):[];}
+    complete(a,t){
+      for(const ref of a.effectRefs||[]){
+        const e=this.entries.get(ref.key);
+        if(!e||e.generation!==ref.generation)continue;
+        if(a.key==='cleanse')e.cleanse++;
+        else e.tries++;
+        e.until=t+3000;
+      }
+    }
+  }
+  function chooseAction(s,active,c,blocked,settling,effects,t,prayerDue){
+    if(!alive(s?.self))return null;
+    if(s.self.magicBlocked||effects.for(s.self).some(e=>direct(e.category)||e.category==='paralysis'))return null;
+    const ranked=s.group.filter(p=>inRange(p,c.singleRange)&&!settling.has(p.id)).sort((a,b)=>pct(a.hp,a.maxHp)-pct(b.hp,b.maxHp));
+    const ready=(k,p)=>c.skills[k]&&s.skills[k]?.ready===true&&s.self.mp>=s.skills[k].mp&&s.ore>=SKILLS[k].ore&&(SKILLS[k].water||0)<=(s.holyWater??0)&&!blocked.has(k+':*')&&(!p||!blocked.has(k+':'+p.id));
+    const care=new Set(active);
+    for(const id of effects.stabilize)care.add(id);
+    const normal=choose(s,care,c,blocked,settling);
+    const critical=p=>pct(p.hp,p.maxHp)<30||effects.stabilize.has(p.id);
+    // Keep critical group actions first; stabilized patients get their cure
+    // before ordinary follow-up, including Battle Heal above 50%.
+    const target=ranked.find(p=>p.id===normal?.targetId);
+    if(normal&&(['bene','balance'].includes(normal.key)||target&&critical(target)||target&&!effects.stabilized.has(target.id)&&pct(target.hp,target.maxHp)<=c.emergency||normal.targetId===null&&s.group.some(p=>normal.affected.includes(p.id)&&critical(p))))return normal;
+    const eligible=(e,k)=>t>=e.until&&(k==='cleanse'?e.cleanse===0&&(direct(e.category)||e.tries>=2):!direct(e.category)&&e.tries<2&&(k!=='vitalize'||e.category!=='paralysis'));
+    const action=(k,p,reason,heal=false)=>({type:heal?'heal':'support',key:k,skillId:SKILLS[k].id,targetId:p?.id??null,reason,affected:heal?[p.id]:[],effectRefs:p?effects.for(p).filter(e=>eligible(e,k)).map(e=>({key:e.key,generation:e.generation})):[]});
+    const cure=(cats,keys)=>{
+      for(const p of ranked){
+        if(critical(p))continue;
+        const es=effects.for(p).filter(e=>cats.includes(e.category));
+        for(const k of keys)if(ready(k,p)&&es.some(e=>eligible(e,k))&&(k!=='vitalize'||p.maxHp-p.hp>=Math.max(1,(s.skills[k].heal||780)*0.5)))return action(k,p,'Снятие '+es.find(e=>eligible(e,k)).category,k==='vitalize');
+      }
+      return null;
+    };
+    const criticalVital=ranked.find(p=>critical(p)&&ready('vitalize',p));
+    if(criticalVital)return action('vitalize',criticalVital,'Стабилизация HP',true);
+    const urgentCure=cure(['silence'],['cleanse'])||cure(['paralysis','doom'],['purify','cleanse'])||cure(['fear'],['cleanse']);
+    if(urgentCure)return urgentCure;
+    const vital=cure(['poison','bleed'],['vitalize']);
+    if(vital)return vital;
+    if(normal)return normal;
+    for(const p of ranked)if(care.has(p.id)&&pct(p.hp,p.maxHp)<c.finish&&ready('vitalize',p))return action('vitalize',p,'Дополнительное восстановление HP',true);
+    const cheap=cure(['poison','bleed'],['purify','cleanse']);
+    if(cheap)return cheap;
+    if(t>=prayerDue&&ready('prayer'))return action('prayer',null,'Обновление Prayer');
+    return null;
+  }
   function potionNeeded(s,c) {
     return c.potion && alive(s?.self) && s.self.maxMp>0 && pct(s.self.mp,s.self.maxMp)<=c.potionMp &&
       s.potions>0 && s.potionCooldown===0;
   }
-  return {ITEMS,SKILLS,DEFAULTS,RANGE_KEYS,config,sampleThreshold,cycleConfig,pct,alive,inRange,updateActive,choose,potionNeeded};
+  return {ITEMS,SKILLS,DEFAULTS,RANGE_KEYS,config,sampleThreshold,cycleConfig,pct,alive,inRange,updateActive,choose,potionNeeded,classify,Effects,chooseAction,CATEGORIES};
 });

@@ -87,6 +87,22 @@
       }
       let strings;
       try { strings=n.ui?.getStrings?.(); } catch { /* game resources may still be loading */ }
+      // Status UI is authoritative for effects; unknown data is not an empty list.
+      const ui=n.ui, infos=strings?.skillInfos;
+      const readEffects=arr=>Array.isArray(arr)&&infos?arr.flatMap(x=>{
+        const category=C.classify(x,infos[x?.id+':'+x?.level]);
+        return category?[{id:x.id,level:x.level,duration:x.duration,category}]:[];
+      }):null;
+      const own=ui?.abnormalStatusWnd;
+      const ownEffects=Array.isArray(own?.effects)?[...own.effects,...(Array.isArray(own.secondaryEffects)?own.secondaryEffects:[]),...(own.shortEffect?.id?[own.shortEffect]:[])]:null;
+      group[0].effects=readEffects(ownEffects);
+      // These effects are not cure targets, but a disabled bishop must not spam casts.
+      group[0].magicBlocked=ownEffects?.some(x=>{
+        const i=infos?.[x?.id+':'+x?.level];
+        return i?.isDebuff===true&&(/sleep|petrif|medusa|stun|shock|heroic grandeur|сон|окамен|медуз|оглуш/i.test(i.name||''));
+      })===true;
+      const rows=ui?.partyWnd?.arrMembers;
+      for(const p of group.slice(1))p.effects=readEffects(Array.isArray(rows)?rows.find(r=>r.member?.objectId===p.id)?.arrEffects:null);
       const skills={};
       for (const [k,d] of Object.entries(SKILLS)) {
         const level = u.knownSkills.get(d.id), learned=n.items.skills.get(d.id);
@@ -123,6 +139,7 @@
     constructor(adapter,settings=C.DEFAULTS,now=nowDefault,rng=Math.random) {
       this.adapter=adapter;this.settings=C.config(settings);this.rng=rng;this.config=C.cycleConfig(this.settings,rng);this.now=now;
       this.cycleHadCare=false;this.groupContinuing=false;
+      this.effects=new C.Effects();this.prayerDue=0;
       this.running=false;this.dry=false;this.active=new Set();this.settling=new Map();this.blocked=new Map();this.loss=new Map();
       this.pending=null;this.last=null;this.shotRequests=new Map();this.shotNotice='';this.logs=[];this.status='Остановлен';this.timer=null;this.errors=0;
     }
@@ -148,7 +165,7 @@
       if (!s || !C.alive(s.self)) { this.status='Войди живым персонажем в игру';return false; }
       if (!Object.values(s.skills).some(d=>d.level>0)) { this.status='Лечащие скиллы не найдены';return false; }
       this.config=C.cycleConfig(this.settings,this.rng);this.cycleHadCare=false;this.groupContinuing=false;
-      this.running=true;this.dry=dry;this.game=s.game;this.network=s.network;this.character=s.self.id;this.active=new Set();this.loss.clear();this.blocked.clear();this.settling.clear();this.pending=null;this.errors=0;this.last=s;this.shotRequests.clear();this.shotNotice='';
+      this.effects=new C.Effects();this.prayerDue=0;this.running=true;this.dry=dry;this.game=s.game;this.network=s.network;this.character=s.self.id;this.active=new Set();this.loss.clear();this.blocked.clear();this.settling.clear();this.pending=null;this.errors=0;this.last=s;this.shotRequests.clear();this.shotNotice='';
       this.log(dry?'Симуляция: команды не отправляются':'Лечение включено');
       this.status=dry?'Симуляция':'Активен';
       if(autoTimer)this.timer=setInterval(()=>this.tick(),POLL);
@@ -158,8 +175,8 @@
       clearInterval(this.timer);this.timer=null;this.running=false;this.pending=null;this.settling.clear();this.active.clear();this.blocked.clear();this.status=reason;this.log(reason);
     }
     fail(action,reason) {
-      this.log(reason); const t=this.now(); this.pending=null; this.errors++;
-      if (action?.type==='heal') this.blocked.set(action.key+':'+(action.targetId??'*'),t+RETRY_TIMEOUT);
+      this.log(reason); const t=this.now(); this.pending=null; if(action?.type!=='support')this.errors++;
+      if (action?.type==='heal'||action?.type==='support') this.blocked.set(action.key+':'+(action.targetId??'*'),t+(action.type==='support'?5000:RETRY_TIMEOUT));
       else this.blocked.set('potion',t+RETRY_TIMEOUT);
       this.status=reason;
       if(this.errors>=5)this.stop('Остановлен: 5 неподтверждённых действий подряд');
@@ -198,7 +215,7 @@
       if(!C.alive(s.self)){this.stop('Остановлен: бишоп погиб');return;}
       this.updateLoss(s,t);
       for(const [k,until] of this.blocked)if(t>=until)this.blocked.delete(k);
-      this.refreshActive(s);
+      this.refreshActive(s);this.effects.update(s.group);
       // A completed gauge can precede the HP packet. Suppress only affected patients;
       // other injured characters are still eligible immediately.
       for(const [id,q] of this.settling){
@@ -213,7 +230,7 @@
         this.nextHealthCycle();
         this.refreshActive(s);
       }
-      const choose=()=>C.choose(s,this.active,this.config,new Set(this.blocked.keys()),new Set(this.settling.keys()));
+      const choose=()=>C.chooseAction(s,this.active,this.config,new Set(this.blocked.keys()),new Set(this.settling.keys()),this.effects,t,this.prayerDue);
       if(this.dry){
         const a=choose();this.status=a?`Симуляция: ${SKILLS[a.key].name} — ${s.group.find(p=>p.id===a.targetId)?.name??a.reason}`:
           C.potionNeeded(s,this.config)?'Симуляция: зелье маны':'Симуляция: ожидание';return;
@@ -237,16 +254,18 @@
         }else if(t>=q.until)this.fail(q.action,'Цель не подтвердилась');
         else {this.status='Выбор цели';return;}
       } else if(q?.phase==='start'){
-        if(s.cast>0 && s.castStart!==q.gaugeBefore){if(q.action.key==='group'){this.groupContinuing=true;this.config.groupContinuing=true;}q.phase='casting';q.until=t+Math.max(30000,s.cast+5000);q.baseline=this.baseline(s,q.action);this.status=`Каст: ${SKILLS[q.action.key].name}`;return;}
+        if(s.cast>0 && s.castStart!==q.gaugeBefore){if(q.action.key==='group'){this.groupContinuing=true;this.config.groupContinuing=true;}q.phase='casting';q.expectedEnd=t+s.cast;q.until=t+Math.max(30000,s.cast+5000);q.baseline=this.baseline(s,q.action);this.status=`Каст: ${SKILLS[q.action.key].name}`;return;}
         const state=s.skills[q.action.key];
         // In a throttled tab a complete short cast may have happened between ticks.
-        if(s.cast===0 && state?.cdStart!==null && state?.cdStart!==q.cdBefore){this.finish(s,q,t);}
+        if(s.cast===0 && state?.cdStart!=null && state?.cdStart!==q.cdBefore && !['cleanse','purify','vitalize','prayer'].includes(q.action.key)){this.finish(s,q,t);}
         else if(t>=q.until)this.fail(q.action,`Нет начала каста: ${SKILLS[q.action.key].name}`);
         else {this.status=`Ожидаем начало: ${SKILLS[q.action.key].name}`;return;}
       } else if(q?.phase==='casting'){
         if(s.cast>0){if(t>=q.until){this.stop('Остановлен: индикатор каста завис');return;}
-          q.baseline=this.baseline(s,q.action);this.status=`Каст: ${SKILLS[q.action.key].name}`;return;}
-        this.finish(s,q,t);
+          q.expectedEnd=Math.max(q.expectedEnd,t+s.cast);q.baseline=this.baseline(s,q.action);this.status=`Каст: ${SKILLS[q.action.key].name}`;return;}
+        if(['cleanse','purify','vitalize','prayer'].includes(q.action.key)&&t+150<q.expectedEnd)
+          this.fail(q.action,'Каст прерван: '+SKILLS[q.action.key].name);
+        else this.finish(s,q,t);
       }
       if(!this.running)return;
       if(s.cast>0){this.status='Идёт текущий каст';return;}
@@ -256,7 +275,7 @@
         this.pending={phase:'potion',action:{type:'potion'},count:s.potions,received:s.potionReceived,until:t+POTION_TIMEOUT};
         this.adapter.drink(s);this.log('Запрос: Превосходное зелье маны');this.status='Используем зелье маны';return;
       }
-      if(!a){this.status=this.settling.size?'Уточняем результат лечения':this.active.size?'Ожидание доступного хила':'Группа здорова';return;}
+      if(!a){this.status=s.self.magicBlocked||this.effects.for(s.self).some(e=>['silence','doom','fear','paralysis'].includes(e.category))?'Магия недоступна: дебаф':this.settling.size?'Уточняем результат лечения':this.active.size?'Ожидание доступного хила':'Группа здорова';return;}
       if(a.targetId!==null && s.target!==a.targetId){
         this.pending={phase:'target',action:a,until:t+TARGET_TIMEOUT};this.adapter.select(s,a.targetId);this.status='Выбор цели';return;
       }
@@ -292,7 +311,8 @@
       if(fresh.cast!==0 || !fresh.skills[a.key]?.ready || (a.targetId!==null&&fresh.target!==a.targetId))return;
       for(const p of fresh.group)p.lossRate=this.loss.get(p.id)?.rate??p.lossRate??0;
       this.refreshActive(fresh);
-      const current=C.choose(fresh,this.active,this.config,new Set(this.blocked.keys()),new Set(this.settling.keys()));
+      this.effects.update(fresh.group);
+      const current=C.chooseAction(fresh,this.active,this.config,new Set(this.blocked.keys()),new Set(this.settling.keys()),this.effects,t,this.prayerDue);
       if(!current || current.key!==a.key || current.targetId!==a.targetId)return;
       s=fresh;a=current;
       this.maintainShots(s,t);
@@ -307,6 +327,8 @@
     finish(s,q,t){
       if(q.action.key==='group'){this.groupContinuing=true;this.config.groupContinuing=true;}
       this.pending=null;this.errors=0;
+      this.effects.complete(q.action,t);
+      if(q.action.key==='prayer')this.prayerDue=t+19*60*1000;
       for(const [id,hp] of q.baseline){
         const p=s.group.find(p=>p.id===id);if(!C.alive(p))continue;
         const estimated=q.action.key==='restore'?p.maxHp*0.3:q.action.key==='balance'||q.action.key==='bene'?p.maxHp*0.2:(s.skills[q.action.key]?.heal||500);

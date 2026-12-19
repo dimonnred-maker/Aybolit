@@ -76,7 +76,10 @@ assert.equal(JSON.parse(memory.get('bishop-helper-v01-settings')).thresholds014,
 const emergency=getSetting(shadow,'Battle Heal: крит. HP (%)');emergency.value='62';emergency.fire('change');
 assert.equal(shadow.getElementById('reference').open,false);
 assert.equal(shadow.getElementById('healingSettings').open,false);
-assert.equal(shadow.getElementById('skills').children.length,6);
+assert.equal(shadow.getElementById('skills').children.length,10);
+assert.equal(getSetting(shadow,'Restore Life: дефицит HP (%)').value,30);
+assert.equal(getSetting(shadow,'Restore Life: дефицит HP (%)',true).value,40);
+assert.match(shadow.html,/Einhasad's Holy Water/);
 assert.match(shadow.html,/Превосходное зелье маны<\/li><li>Spirit Ore<\/li><li>Blessed Spiritshot/);
 assert.match(shadow.html,/Мин. уровень: 40/);
 for(const id of ['party','numMembers','mpbar','mp','log','pot','ore','shots','shotStatus','potioncd'])assert.equal(shadow.getElementById(id),null);

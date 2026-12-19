@@ -54,9 +54,22 @@ PASS Independent mass threshold starts group heal only at chosen threshold; ongo
 PASS Emergency lower/upper thresholds and actual 100 percent finish
 PASS Non-range setting edit does not resample active thresholds
 PASS Group start at its exact threshold activates both patients even above individual start
+PASS All 436 original dictionary rows, exactly 100 unique whitelist IDs, every exclusion
+PASS Silence priority over ordinary heal; equal priority lowest HP; critical heal precedes cure
+PASS Stabilize <30 through 50, then cure before Battle Heal, then finish; repeat if HP falls again
+PASS Two combined Purify/Vitalize attempts then one Cleanse; timers, renewal, independent targets
+PASS Direct Cleanse once, no retry after failure; unknown effect state is not removal
+PASS No Vitalize for paralysis, continue ordinary healing if no cure, respect water MP range and dead targets
+PASS Own blocking debuff prevents all spells, including Prayer; own poison can be purified
+PASS Prayer immediate on enable, only after completed gauge, repeat at 19 minutes regardless of existing buff
+PASS Interrupted Prayer never schedules 19 minute delay; no cooldown-only success
+PASS Cure uses same target confirmation and gauge; no second action until cast ends; late removal accepted
+PASS Vitalize as useful HP heal remains available after removal attempts exhausted
+PASS Restore Life 30–40 inclusive selection and prior custom settings preserved
 
-56 checks passed
-PASS actual 0.1.6 payload: SHA-256 and 0.1.5 -> 0.1.6 startup update
-PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures
+68 checks passed
 PASS compact panel, static reference, collapsed sections, controls, saved settings and safe reload (DOM mock)
+PASS actual 0.1.7 payload: SHA-256 and 0.1.6 -> 0.1.7 startup update
+PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures
 Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.
+Chromium integration: not run; Chromium executable absent (launcher reports not found).

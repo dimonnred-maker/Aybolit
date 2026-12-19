@@ -2,12 +2,12 @@
 const assert=require('node:assert/strict');
 const C=require('../core.js');
 const {Adapter,Controller,itemCooldown,distance,blessedShotState,shotStatus}=require('../client.js');
-const conf=C.config({start:80,startMax:80,finish:95,finishMax:95,emergency:65,emergencyMax:65,groupStart:80,groupStartMax:80,potionMp:60,potionMpMax:60});
+const conf=C.config({start:80,startMax:80,finish:95,finishMax:95,emergency:65,emergencyMax:65,groupStart:80,groupStartMax:80,potionMp:60,potionMpMax:60,restoreDeficit:30,restoreDeficitMax:30});
 let passed=0;
 function test(name,fn){try{fn();console.log('PASS',name);passed++;}catch(e){console.error('FAIL',name,e);process.exitCode=1;}}
 function person(id,hp,maxHp=5000,extra={}){return {id,name:'Player '+id,hp,maxHp,mp:4000,maxMp:4000,distance:id===1?0:100,self:id===1,dead:false,...extra};}
 function snapshot(group=[person(1,5000),person(2,5000)],extra={}){
-  const skills=Object.fromEntries(Object.entries(C.SKILLS).map(([k,v])=>[k,{level:1,ready:true,cooldown:0,mp:v.mp,heal:v.heal,time:v.time,cdStart:null}]));
+  const skills=Object.fromEntries(Object.entries(C.SKILLS).map(([k,v])=>[k,{level:1,ready:!['prayer','cleanse','purify','vitalize'].includes(k),cooldown:0,mp:v.mp,heal:v.heal,time:v.time,cdStart:null}]));
   return {self:group[0],group,skills,ore:300,potions:10,holyWater:30,cast:0,castStart:null,target:2,game:{},network:{},potionCooldown:0,potionObjectId:44,potionReceived:null,...extra};
 }
 function decide(s,active=new Set(),c=conf){const a=C.updateActive(s.group,active,c);return C.choose(s,a,c);}
@@ -46,6 +46,13 @@ test('Client adapter reads live maps, real IDs, cooldown and item data',()=>{
  const me={objectId:10,name:'Other Bishop',curHp:3570,maxHp:3570,curMp:1800,maxMp:3762,x:0,y:0,z:0,castSpd:532};
  const g={manNetwork:{actors:{userInfo:me,inWorld:true,objects:new Map([[20,{objectId:20,isRemoved:false,position:{x:300,y:0,z:0}}]])},community:{partyMembers:new Map([[20,{objectId:20,name:'Tank',curHp:3000,maxHp:6000,curMp:500,maxMp:1000}]]),partyPositions:new Map([[20,{x:9000,y:0,z:0}]])},items:{inventory:new Map([[99,{itemId:9681,objectId:99,count:7}],[100,{itemId:3031,count:50}]]),sharedItemReuse:new Map([[9681,{remainingSeconds:20,receivedAt:1000}]]),skills:new Map([[1401,{id:1401,level:11,isPassive:false}]])},combat:{useSkill(){}},getTargetId:()=>20,requestPartyMemberAction(){},useItem(){},ui:{getStrings:()=>({skillInfos:{'1401:11':{mpConsume:80,description:'Power 946.'}}})}},manGUI:{knownSkills:new Map([[1401,11]]),skillCoolTimes:new Map([['1401:11',{endsAt:3000,startedAt:1000}]]),gauges:new Map([[0,{remaining:3000,startedAt:1000}]]),deps:{clock:{getCurrentTime:()=>2000}}}};
  const s=new Adapter(()=>g,()=>11000).capture();assert.equal(s.self.name,'Other Bishop');assert.equal(s.group[1].distance,300);assert.equal(s.skills.major.cooldown,1000);assert.equal(s.cast,2000);assert.equal(s.potionCooldown,10000);assert.equal(s.potionObjectId,99);assert.equal(s.ore,50);assert(!s.skills.battle.ready);
+ g.manNetwork.ui.getStrings=()=>({skillInfos:{'1064:1':{name:'Silence',isDebuff:true},'4117:6':{name:'Paralysis',isDebuff:true},'1069:42':{name:'Sleep',isDebuff:true}}});
+ g.manNetwork.ui.abnormalStatusWnd={effects:[{id:1069,level:42,duration:20}],secondaryEffects:[]};
+ g.manNetwork.ui.partyWnd={buffMode:0,areEffectsVisible:false,arrMembers:[{member:{objectId:20},arrEffects:[{id:4117,level:6,duration:21},{id:1064,level:1,duration:5}]}]};
+ let snap=new Adapter(()=>g,()=>11000).capture();
+ assert.deepEqual(snap.group[1].effects,[{id:4117,level:6,duration:21,category:'paralysis'},{id:1064,level:1,duration:5,category:'silence'}]);
+ assert(snap.self.magicBlocked);assert.deepEqual(snap.self.effects,[]);
+ g.manNetwork.ui.partyWnd.arrMembers=[];snap=new Adapter(()=>g,()=>11000).capture();assert.equal(snap.group[1].effects,null);
 });
 function shotFixture(grade=4,count=100,auto=[],need=1){
  const id=3947+grade;
@@ -210,7 +217,7 @@ test('Health threshold stays stable from idle through selection/cast/settling un
  f.s.cast=3000;f.s.castStart=100;f.step();f.s.cast=0;f.step();assert.equal(draws,initial);
  f.s.group[1].hp=4700;f.step();assert.equal(f.ctrl.config.finish,95);
  f.s.cast=3000;f.s.castStart=200;f.step();f.s.cast=0;f.s.group[1].hp=5000;f.step();f.step();
- assert.equal(f.ctrl.config.start,90);assert.equal(f.ctrl.config.finish,100);assert.equal(f.ctrl.config.potionMp,60);assert.equal(draws,initial+4);
+ assert.equal(f.ctrl.config.start,90);assert.equal(f.ctrl.config.finish,100);assert.equal(f.ctrl.config.potionMp,60);assert.equal(draws,initial+5);
 });
 test('Mana threshold changes only on confirmed potion, not failed request or other heal cycle',()=>{
  let r=0;const f=fake(snapshot([person(1,5000,5000,{mp:2300})]),C.DEFAULTS,()=>r);
@@ -251,5 +258,106 @@ test('Group start at its exact threshold activates both patients even above indi
  assert.deepEqual(f.requests,[['cast',1402]]);
  assert(f.ctrl.active.has(1));assert(f.ctrl.active.has(2));
  f.s.cast=3000;f.s.castStart=100;f.step();assert(f.ctrl.config.groupContinuing);
+});
+const rawDebuffs=require('./fixtures/debuffs.json');
+const whitelist=require('./fixtures/debuff-whitelist.json');
+const effect=(id,category,duration=20)=>({id,level:1,category,duration});
+const support=(s,...keys)=>{for(const k of keys)s.skills[k].ready=true;return s;};
+const policy=(s,tracker=new C.Effects(),t=0,active=new Set(),c=conf)=>{
+ tracker.update(s.group);return C.chooseAction(s,C.updateActive(s.group,active,c),c,new Set(),new Set(),tracker,t,Infinity);
+};
+test('All 436 original dictionary rows, exactly 100 unique whitelist IDs, every exclusion',()=>{
+ assert.equal(rawDebuffs.length,436);assert.equal(new Set(rawDebuffs.map(x=>x.id)).size,436);
+ const expected=new Map(Object.entries(whitelist).flatMap(([k,ids])=>ids.map(id=>[id,k.toLowerCase()])));
+ assert.equal(expected.size,100);
+ for(const x of rawDebuffs){assert.equal(C.classify({id:x.id,level:1},{...x,isDebuff:true}),expected.get(x.id)??null,x.name);}
+ assert.deepEqual(Object.fromEntries(Object.entries(C.CATEGORIES).map(([k,ids])=>[k,[...ids]])),Object.fromEntries(Object.entries(whitelist).map(([k,v])=>[k.toLowerCase(),v])));
+ assert.equal(C.classify({id:1064,level:1},{isDebuff:false}),null);
+ for(const id of [1069,367,1042,3016,3070,3571,4131,4215,1375,5081,4482,5145])assert(!expected.has(id));
+});
+test('Silence priority over ordinary heal; equal priority lowest HP; critical heal precedes cure',()=>{
+ const s=support(snapshot([person(1,5000),person(2,4500,5000,{effects:[effect(1064,'silence')]}),person(3,4000,5000,{effects:[effect(5176,'silence')]})]),'cleanse');
+ assert.equal(policy(s).targetId,3);assert.equal(policy(s).key,'cleanse');
+ s.group.push(person(4,1000));assert.equal(policy(s).key,'balance');
+});
+test('Stabilize <30 through 50, then cure before Battle Heal, then finish; repeat if HP falls again',()=>{
+ const s=support(snapshot([person(1,5000),person(2,1200,5000,{effects:[effect(4117,'paralysis')]})]),'purify','cleanse');
+ s.skills.balance.ready=false;const tracker=new C.Effects();
+ assert.equal(policy(s,tracker).key,'battle');
+ s.group[1].hp=2000;assert.equal(policy(s,tracker).key,'battle');
+ s.group[1].hp=2500;assert.equal(policy(s,tracker).key,'purify');
+ s.group[1].hp=1000;assert.equal(policy(s,tracker).key,'battle');
+ s.group[1].hp=2700;assert.equal(policy(s,tracker).key,'purify');
+ s.group[1].effects=[];assert.equal(policy(s,tracker).key,'battle');
+ s.group[1].hp=4600;assert.equal(policy(s,tracker,0,new Set([2])).key,'major');
+});
+test('Two combined Purify/Vitalize attempts then one Cleanse; timers, renewal, independent targets',()=>{
+ const s=support(snapshot([person(1,5000),person(2,4500,5000,{effects:[effect(4035,'poison')]})]),'purify','vitalize','cleanse');
+ const tracker=new C.Effects();let a=policy(s,tracker,0);assert.equal(a.key,'vitalize');tracker.complete(a,3000);
+ assert.equal(policy(s,tracker,3001),null);
+ s.group[1].hp=5000;s.group[1].effects[0].duration=18;
+ a=policy(s,tracker,6000);assert.equal(a.key,'purify');tracker.complete(a,8500);
+ assert.equal(policy(s,tracker,9000),null);
+ a=policy(s,tracker,11500);assert.equal(a.key,'cleanse');tracker.complete(a,14000);
+ assert.equal(policy(s,tracker,20000),null);
+ s.group.push(person(3,5000,5000,{effects:[effect(4035,'poison')]}));
+ assert.equal(policy(s,tracker,20000).targetId,3);
+ s.group.pop();s.group[1].effects[0].duration=25;assert.equal(policy(s,tracker,20001).key,'purify');
+ s.group[1].effects=[];assert.equal(policy(s,tracker,20002),null);
+ s.group[1].effects=[effect(4035,'poison')];assert.equal(policy(s,tracker,20003).key,'purify');
+});
+test('Direct Cleanse once, no retry after failure; unknown effect state is not removal',()=>{
+ const s=support(snapshot([person(1,5000),person(2,5000,5000,{effects:[effect(1336,'doom')]})]),'cleanse');
+ const tracker=new C.Effects();const a=policy(s,tracker);assert.equal(a.key,'cleanse');tracker.complete(a,2500);
+ s.group[1].effects=null;assert.equal(policy(s,tracker,5000),null);
+ s.group[1].effects=[effect(1336,'doom',17)];assert.equal(policy(s,tracker,9000),null);
+ s.group[1].effects=[];policy(s,tracker,10000);
+ s.group[1].effects=[effect(1336,'doom',20)];assert.equal(policy(s,tracker,11000).key,'cleanse');
+});
+test('No Vitalize for paralysis, continue ordinary healing if no cure, respect water MP range and dead targets',()=>{
+ const s=support(snapshot([person(1,5000),person(2,5000,5000,{effects:[effect(4117,'paralysis')]})]),'vitalize','cleanse');
+ assert.equal(policy(s),null);
+ s.group[1].effects=[effect(1064,'silence')];s.holyWater=0;s.group[1].hp=3900;assert.equal(policy(s).key,'major');
+ s.holyWater=1;s.group[1].hp=5000;s.self.mp=57;assert.equal(policy(s),null);
+ s.self.mp=4000;s.group[1].distance=601;assert.equal(policy(s),null);
+ s.group[1].distance=100;s.group[1].hp=0;assert.equal(policy(s),null);
+});
+test('Own blocking debuff prevents all spells, including Prayer; own poison can be purified',()=>{
+ const s=support(snapshot([person(1,5000,5000,{effects:[effect(1064,'silence')]}),person(2,1000)]),'cleanse','purify','prayer');
+ assert.equal(policy(s),null);
+ s.self.effects=[];s.self.magicBlocked=true;assert.equal(policy(s),null);
+ s.self.magicBlocked=false;s.group[1].hp=5000;s.self.effects=[effect(4035,'poison')];assert.equal(policy(s).targetId,1);
+});
+test('Prayer immediate on enable, only after completed gauge, repeat at 19 minutes regardless of existing buff',()=>{
+ const f=fake(support(snapshot(),'prayer'));f.ctrl.start(false,false);f.step();
+ assert.deepEqual(f.requests,[['cast',1307]]);
+ f.s.cast=2500;f.s.castStart=100;f.step();f.s.cast=0;f.step(2500);
+ assert.equal(f.ctrl.prayerDue,f.now()+1140000);assert.equal(f.requests.length,1);
+ f.step(1139999);assert.equal(f.requests.length,1);f.step(1);assert.deepEqual(f.requests,[['cast',1307],['cast',1307]]);
+});
+test('Interrupted Prayer never schedules 19 minute delay; no cooldown-only success',()=>{
+ const f=fake(support(snapshot(),'prayer'));f.ctrl.start(false,false);f.step();
+ f.s.skills.prayer.cdStart=10;f.step(100);assert.equal(f.ctrl.prayerDue,0);assert.equal(f.ctrl.pending.phase,'start');
+ f.s.cast=2500;f.s.castStart=100;f.step();f.s.cast=0;f.step(100);
+ assert.equal(f.ctrl.prayerDue,0);assert.equal(f.requests.length,1);f.step(5000);assert.equal(f.requests.length,2);
+});
+test('Cure uses same target confirmation and gauge; no second action until cast ends; late removal accepted',()=>{
+ const s=support(snapshot([person(1,5000),person(2,5000,5000,{effects:[effect(4117,'paralysis')]})],{target:0}),'purify');
+ const f=fake(s);f.ctrl.start(false,false);f.step();assert.deepEqual(f.requests,[['target',2]]);
+ s.target=2;f.step();assert.deepEqual(f.requests,[['target',2],['cast',1018]]);
+ s.cast=2500;s.castStart=100;f.step();s.cast=0;f.step(2500);
+ assert.equal(f.ctrl.effects.for(s.group[1])[0].tries,1);
+ f.step(2500);assert.equal(f.requests.length,2);s.group[1].effects=[];f.step(500);assert.equal(f.requests.length,2);
+});
+test('Vitalize as useful HP heal remains available after removal attempts exhausted',()=>{
+ const s=support(snapshot([person(1,5000),person(2,3500,5000,{effects:[effect(4035,'poison')]})]),'vitalize');
+ for(const k of ['major','battle','restore','group','balance','bene'])s.skills[k].ready=false;
+ const tracker=new C.Effects();tracker.update(s.group);const e=tracker.for(s.group[1])[0];e.tries=2;e.cleanse=1;
+ const a=policy(s,tracker);assert.equal(a.key,'vitalize');assert.equal(a.type,'heal');assert.deepEqual(a.effectRefs,[]);
+});
+test('Restore Life 30–40 inclusive selection and prior custom settings preserved',()=>{
+ const c=C.config({start:81,startMax:89,groupMin:3});assert.equal(c.restoreDeficit,30);assert.equal(c.restoreDeficitMax,40);
+ assert.equal(C.sampleThreshold(c,'restoreDeficit',()=>0),30);assert.equal(C.sampleThreshold(c,'restoreDeficit',()=>.9999),40);
+ assert.equal(c.start,81);assert.equal(c.startMax,89);assert.equal(c.groupMin,3);
 });
 console.log(`\n${passed} checks passed`);
