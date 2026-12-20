@@ -9,7 +9,7 @@ PASS Restore not preferred if cooling down
 PASS Restore not chosen if projected damage dangerous
 PASS Weighted Balance Life only when safe
 PASS Benediction in group emergency at low MP, not at exactly 25%
-PASS No ore uses Greater Battle Heal instead
+PASS No ore does not activate routine Battle Heal; emergency can still use it
 PASS Never heal corpses or unknown coordinates
 PASS Single-target range limit 600
 PASS Potion at 60% inclusive, not during reuse or if empty
@@ -32,7 +32,7 @@ PASS Unconfirmed auto-shot retries only after 5 seconds
 PASS Auto-shot request precedes urgent heal without fixed wait
 PASS Empty shots never block healing; dry run never requests auto-shot
 PASS Current cast defers enabling auto-shot, then new weapon grade selects new ID
-PASS Major at exactly 80%, battle at exactly 65%, major just above 65%
+PASS Major at exactly 80%, battle at exactly 40%, major just above 40%
 PASS Group at exactly 80% for two, not one, mass beats noncritical singles
 PASS Live distance changes each capture, never uses stale party coordinates
 PASS Unknown, removed, wrong-ID and invalid actors cannot be spatial targets
@@ -45,7 +45,7 @@ PASS Recheck rejects target that moves between decision and sending a heal
 PASS Recheck rejects group heal when a patient disappears between decision and send
 PASS Unknown party member blocks unsafe Balance Life prediction
 PASS Changed character or network cannot auto-resume after loading
-PASS 0.1.6 default ranges and inclusive endpoint sampling
+PASS 0.1.18 default ranges and inclusive endpoint sampling
 PASS Invalid and reversed ranges normalize and preserve threshold ordering
 PASS Equal endpoints yield exactly fixed thresholds
 PASS Health threshold stays stable from idle through selection/cast/settling until all patients heal
@@ -125,10 +125,16 @@ PASS Battle Heal unavailable for one target is still eligible on another
 PASS Gauge updates wake observer, preserve return value and restore original method
 PASS At 40% one severe patient gets Battle Heal ahead of mass; two severe get Group Heal
 PASS Repeated confirmed Battle Heal on a patient still under 40% has no artificial gap
+PASS Emergency is per patient, repeats through 95%, ends at threshold, and cannot leak into a later injury
+PASS Emergency patient without HP update retries after short bounded wait, never overlaps an acknowledged cast
+PASS Emergency latch is cleared on death, departure or finish; not shared among group members
+PASS Forecast avoids group and Balance if too slow for a critical patient
+PASS Optional state hooks wake only on changed local values, preserve native methods and restore latest property values
+PASS State observer is optional, read-only field untouched, stop removes handlers
 
-127 checks passed
+133 checks passed
 Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.
-PASS actual 0.1.17 payload: SHA-256 and 0.1.16 -> 0.1.17 startup update
+PASS actual 0.1.18 payload: SHA-256 and 0.1.17 -> 0.1.18 startup update
 PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures
 PASS separate settings view, main-screen collapsed diagnostics, static reference, navigation while running, saved settings and safe reload (DOM mock)
 PASS diagnostic history, selection and actual JSON download (DOM mock)

@@ -2,7 +2,7 @@
 const assert=require('node:assert/strict');
 const C=require('../core.js');
 const {Adapter,Controller,itemCooldown,distance,blessedShotState,shotStatus}=require('../client.js');
-const conf=C.config({start:80,startMax:80,finish:95,finishMax:95,emergency:65,emergencyMax:65,groupStart:80,groupStartMax:80,potionMp:60,potionMpMax:60,restoreDeficit:30,restoreDeficitMax:30});
+const conf=C.config({start:80,startMax:80,finish:95,finishMax:95,emergency:40,emergencyMax:40,groupStart:80,groupStartMax:80,potionMp:60,potionMpMax:60,restoreDeficit:30,restoreDeficitMax:30});
 let passed=0;
 function test(name,fn){try{fn();console.log('PASS',name);passed++;}catch(e){console.error('FAIL',name,e);process.exitCode=1;}}
 function person(id,hp,maxHp=5000,extra={}){return {id,name:'Player '+id,hp,maxHp,mp:4000,maxMp:4000,distance:id===1?0:100,self:id===1,dead:false,...extra};}
@@ -28,7 +28,7 @@ test('Restore not preferred if cooling down',()=>{let s=snapshot([person(1,5000)
 test('Restore not chosen if projected damage dangerous',()=>{let s=snapshot([person(1,5000),person(2,8100,12000,{lossRate:1000})]);assert.equal(decide(s).key,'major');});
 test('Weighted Balance Life only when safe',()=>{let s=snapshot([person(1,5000),person(2,1000)]);assert.equal(decide(s).key,'balance');s=snapshot([person(1,2000),person(2,500)]);assert.equal(decide(s).key,'group');});
 test('Benediction in group emergency at low MP, not at exactly 25%',()=>{let s=snapshot([person(1,2000,5000,{mp:500,maxMp:4000}),person(2,1000)]);assert.equal(decide(s).key,'bene');s.self.mp=1000;assert.notEqual(decide(s).key,'bene');});
-test('No ore uses Greater Battle Heal instead',()=>{let s=snapshot([person(1,5000),person(2,3500)],{ore:0});assert.equal(decide(s).key,'battle');});
+test('No ore does not activate routine Battle Heal; emergency can still use it',()=>{let s=snapshot([person(1,5000),person(2,3500)],{ore:0});assert.equal(decide(s).key,'restore');s.group[1].hp=1900;assert.equal(decide(s).key,'battle');});
 test('Never heal corpses or unknown coordinates',()=>{let s=snapshot([person(1,5000),person(2,0),person(3,1000,5000,{distance:null})]);assert.equal(decide(s),null);});
 test('Single-target range limit 600',()=>{let s=snapshot([person(1,5000),person(2,3000,5000,{distance:601})]);assert.equal(decide(s),null);s.group[1].distance=600;assert.equal(decide(s).targetId,2);});
 test('Potion at 60% inclusive, not during reuse or if empty',()=>{let s=snapshot([person(1,5000,5000,{mp:2400,maxMp:4000})]);assert(C.potionNeeded(s,conf));s.potionCooldown=10;assert(!C.potionNeeded(s,conf));s.potionCooldown=0;s.self.mp=2401;assert(!C.potionNeeded(s,conf));s.self.mp=2400;s.potions=0;assert(!C.potionNeeded(s,conf));});
@@ -109,10 +109,10 @@ test('Current cast defers enabling auto-shot, then new weapon grade selects new 
  f.s.shots=inactiveShot({grade:'S',itemId:3952});f.step();assert.deepEqual(f.requests,[['autoShot',3951,true],['autoShot',3952,true]]);
  f.ctrl.stop();f.step();assert.equal(f.requests.length,2);
 });
-test('Major at exactly 80%, battle at exactly 65%, major just above 65%',()=>{
+test('Major at exactly 80%, battle at exactly 40%, major just above 40%',()=>{
   assert.equal(decide(snapshot([person(1,5000),person(2,4000)])).key,'major');
-  assert.equal(decide(snapshot([person(1,5000),person(2,3250)])).key,'battle');
-  assert.equal(decide(snapshot([person(1,5000),person(2,3251)])).key,'major');
+  assert.equal(decide(snapshot([person(1,5000),person(2,2000)])).key,'battle');
+  assert.equal(decide(snapshot([person(1,5000),person(2,2001)])).key,'major');
 });
 test('Group at exactly 80% for two, not one, mass beats noncritical singles',()=>{
   assert.equal(decide(snapshot([person(1,4000),person(2,4000)])).key,'group');
@@ -190,8 +190,8 @@ test('Changed character or network cannot auto-resume after loading',()=>{
  f.me.objectId=99;f.step();assert(!f.ctrl.running);
  const g=liveFixture();g.ctrl.start(false,false);g.g.manNetwork={...g.n};g.step();assert(!g.ctrl.running);
 });
-test('0.1.6 default ranges and inclusive endpoint sampling',()=>{
- const c=C.config(),pairs={start:[78,90],groupStart:[78,90],emergency:[50,65],finish:[95,100],potionMp:[60,70]};
+test('0.1.18 default ranges and inclusive endpoint sampling',()=>{
+ const c=C.config(),pairs={start:[78,90],groupStart:[78,90],emergency:[40,40],finish:[95,100],potionMp:[60,70]};
  for(const [k,[lo,hi]] of Object.entries(pairs)){
    assert.equal(c[k],lo);assert.equal(c[k+'Max'],hi);
    assert.equal(C.sampleThreshold(c,k,()=>0),lo);
@@ -202,7 +202,7 @@ test('0.1.6 default ranges and inclusive endpoint sampling',()=>{
 test('Invalid and reversed ranges normalize and preserve threshold ordering',()=>{
  const c=C.config({start:99,startMax:91,finish:95,finishMax:102,emergency:100,emergencyMax:70,potionMp:-2,potionMpMax:999});
  assert.deepEqual([c.start,c.startMax],[91,95]);assert.deepEqual([c.finish,c.finishMax],[95,100]);
- assert.deepEqual([c.emergency,c.emergencyMax],[70,91]);assert.deepEqual([c.potionMp,c.potionMpMax],[1,100]);
+ assert.deepEqual([c.emergency,c.emergencyMax],[40,40]);assert.deepEqual([c.potionMp,c.potionMpMax],[1,100]);
 });
 test('Equal endpoints yield exactly fixed thresholds',()=>{
  const c=C.cycleConfig(conf,()=>{throw Error('fixed thresholds must not sample')});
@@ -217,7 +217,7 @@ test('Health threshold stays stable from idle through selection/cast/settling un
  f.s.cast=3000;f.s.castStart=100;f.step();f.s.cast=0;f.step();assert.equal(draws,initial);
  f.s.group[1].hp=4700;f.step();assert.equal(f.ctrl.config.finish,95);
  f.s.cast=3000;f.s.castStart=200;f.step();f.s.cast=0;f.s.group[1].hp=5000;f.step();f.step();
- assert.equal(f.ctrl.config.start,90);assert.equal(f.ctrl.config.finish,100);assert.equal(f.ctrl.config.potionMp,60);assert.equal(draws,initial+5);
+ assert.equal(f.ctrl.config.start,90);assert.equal(f.ctrl.config.finish,100);assert.equal(f.ctrl.config.potionMp,60);assert.equal(draws,initial+4);
 });
 test('Mana threshold changes only on confirmed potion, not failed request or other heal cycle',()=>{
  let r=0;const f=fake(snapshot([person(1,5000,5000,{mp:2300})]),C.DEFAULTS,()=>r);
@@ -264,7 +264,7 @@ const whitelist=require('./fixtures/debuff-whitelist.json');
 const effect=(id,category,duration=20)=>({id,level:1,category,duration});
 const support=(s,...keys)=>{for(const k of keys)s.skills[k].ready=true;return s;};
 const policy=(s,tracker=new C.Effects(),t=0,active=new Set(),c=conf)=>{
- tracker.update(s.group);return C.chooseAction(s,C.updateActive(s.group,active,c),c,new Set(),new Set(),tracker,t,Infinity);
+ tracker.update(s.group);const care=C.updateActive(s.group,active,c);tracker.testEmergency=C.updateEmergency(s.group,tracker.testEmergency??new Set(),c,care);return C.chooseAction(s,care,c,new Set(),new Set(),tracker,t,Infinity,tracker.testEmergency);
 };
 test('All 436 original dictionary rows, exactly 100 unique whitelist IDs, every exclusion',()=>{
  assert.equal(rawDebuffs.length,436);assert.equal(new Set(rawDebuffs.map(x=>x.id)).size,436);
@@ -289,7 +289,7 @@ test('Stabilize <30 through 50, then cure before Battle Heal, then finish; repea
  s.group[1].hp=1000;assert.equal(policy(s,tracker).key,'battle');
  s.group[1].hp=2700;assert.equal(policy(s,tracker).key,'purify');
  s.group[1].effects=[];assert.equal(policy(s,tracker).key,'battle');
- s.group[1].hp=4600;assert.equal(policy(s,tracker,0,new Set([2])).key,'major');
+ s.group[1].hp=4600;assert.equal(policy(s,tracker,0,new Set([2])).key,'battle');
 });
 test('Two combined Purify/Vitalize attempts then one Cleanse; timers, renewal, independent targets',()=>{
  const s=support(snapshot([person(1,5000),person(2,4500,5000,{effects:[effect(4035,'poison')]})]),'purify','vitalize','cleanse');
@@ -706,7 +706,7 @@ test('Tank candidate removal and name mismatch invalidate manual selection',()=>
 test('Multiple tanks notice once per session, no healing or Follow interference',()=>{
  const roster={complete:true,tanks:[{id:2,name:'Tank'},{id:3,name:'OtherTank'}]};
  const f=fake(snapshot([person(1,5000),person(2,3500)],{inParty:true,tankRoster:roster}));
- const notices=[];f.ctrl.adapter.sendPartyAlert=(_,msg)=>{if(!msg.startsWith('=====АЙБОЛИТ '))notices.push(msg);return true;};
+ const notices=[];f.ctrl.adapter.sendPartyAlert=(_,msg)=>{if(!msg.startsWith('=====Бот '))notices.push(msg);return true;};
  f.ctrl.start(false,false);f.step();
  assert.deepEqual(notices,['=====НЕ УКАЗАН ОСНОВНОЙ ТАНК=====']);
  assert.deepEqual(f.requests,[['cast',1401]]);
@@ -718,7 +718,7 @@ test('Multiple tanks notice once per session, no healing or Follow interference'
 test('Valid nick before startup, dry run and incomplete roster',()=>{
  const roster={complete:true,tanks:[{id:2,name:'Tank'},{id:3,name:'OtherTank'}]};
  const f=fake(snapshot(undefined,{inParty:true,tankRoster:roster}));
- const notices=[];f.ctrl.adapter.sendPartyAlert=(_,msg)=>{if(!msg.startsWith('=====АЙБОЛИТ '))notices.push(msg);return true;};
+ const notices=[];f.ctrl.adapter.sendPartyAlert=(_,msg)=>{if(!msg.startsWith('=====Бот '))notices.push(msg);return true;};
  f.ctrl.setTankName(' tank ');f.ctrl.start(false,false);f.step();assert.equal(f.ctrl.tankName,' tank ');assert.deepEqual(notices,['=====ТАНК ОПРЕДЕЛЕН: Tank=====']);
  f.ctrl.stop();f.ctrl.start(true,false);f.step();assert.equal(notices.length,1);
  f.ctrl.stop();f.ctrl.start(false,false);f.s.inParty=false;f.step();assert.equal(notices.length,1);
@@ -728,7 +728,7 @@ test('Valid nick before startup, dry run and incomplete roster',()=>{
 });
 test('Unavailable chat retries safely and an automatic stop resets the session nickname',()=>{
  const f=fake(snapshot(undefined,{inParty:true,tankRoster:{complete:true,tanks:[{id:2,name:'A'},{id:3,name:'B'}]}}));
- let calls=0;f.ctrl.adapter.sendPartyAlert=(_,msg)=>msg.startsWith('=====АЙБОЛИТ ')||++calls>1;
+ let calls=0;f.ctrl.adapter.sendPartyAlert=(_,msg)=>msg.startsWith('=====Бот ')||++calls>1;
  f.ctrl.setTankName('Wrong');f.ctrl.start(false,false);f.step();f.step(4999);assert.equal(calls,1);
  f.step(1);f.step(5000);assert.equal(calls,2);
  f.s.self.hp=0;f.step();assert.equal(f.ctrl.tankName,'');assert(!f.ctrl.running);
@@ -736,7 +736,7 @@ test('Unavailable chat retries safely and an automatic stop resets the session n
 test('Tank confirmation uses canonical nickname, announces changes and ignores temporary missing data',()=>{
  const first={id:20,name:'КаменнаяСтена'},second={id:21,name:'IronGuard'};
  const f=fake(snapshot(undefined,{inParty:true,tankRoster:{complete:true,tanks:[first]}}));
- const notices=[];f.ctrl.adapter.sendPartyAlert=(_,msg)=>{if(!msg.startsWith('=====АЙБОЛИТ '))notices.push(msg);return true;};
+ const notices=[];f.ctrl.adapter.sendPartyAlert=(_,msg)=>{if(!msg.startsWith('=====Бот '))notices.push(msg);return true;};
  f.ctrl.start(false,false);f.step();assert.deepEqual(notices,['=====ТАНК ОПРЕДЕЛЕН: КаменнаяСтена=====']);
  f.step(60000);assert.equal(notices.length,1);
  f.s.tankRoster={complete:false,tanks:[]};f.step();
@@ -749,11 +749,11 @@ test('Tank confirmation uses canonical nickname, announces changes and ignores t
 });
 test('Tank confirmation retries failed chat, never repeats a successful send request',()=>{
  const f=fake(snapshot(undefined,{inParty:true,tankRoster:{complete:true,tanks:[{id:7,name:'Shield'}]}}));
- const attempts=[];f.ctrl.adapter.sendPartyAlert=(_,msg)=>{if(msg.startsWith('=====АЙБОЛИТ '))return true;attempts.push(msg);return attempts.length>1;};
+ const attempts=[];f.ctrl.adapter.sendPartyAlert=(_,msg)=>{if(msg.startsWith('=====Бот '))return true;attempts.push(msg);return attempts.length>1;};
  f.ctrl.start(false,false);f.step();f.step(4999);assert.equal(attempts.length,1);
  f.step(1);f.step(60000);assert.deepEqual(attempts,['=====ТАНК ОПРЕДЕЛЕН: Shield=====','=====ТАНК ОПРЕДЕЛЕН: Shield=====']);
 });
-function fastCastFixture(hp=2800){
+function fastCastFixture(hp=1800){
  const s=snapshot([person(1,5000),person(2,hp)]),f=fake(s);let notify;
  f.a.observeOwnSkills=(_,fn)=>{notify=fn;return ()=>{notify=null;};};
  f.emit=e=>notify?.(e);f.ctrl.start(false,false);f.step();return f;
@@ -762,12 +762,12 @@ test('Native acknowledgement of a short Battle Heal entirely between two one-sec
  const f=fastCastFixture();assert.deepEqual(f.requests,[['cast',1218]]);
  f.advance(100);f.emit({type:'start',skill:1218,targetId:2,duration:600});
  f.advance(600);f.emit({type:'stop'});f.s.group[1].hp=3650;
- f.step(300);assert.deepEqual(f.requests,[['cast',1218],['cast',1401]]);assert(!f.ctrl.blocked.has('battle:*'));
+ f.step(300);assert.deepEqual(f.requests,[['cast',1218],['cast',1218]]);assert(!f.ctrl.blocked.has('battle:*'));
 });
 test('Native start without a gauge waits for cast duration instead of sending overlapping heal',()=>{
  const f=fastCastFixture();f.emit({type:'start',skill:1218,targetId:2,duration:600});
  f.step(300);assert.equal(f.requests.length,1);assert.equal(f.ctrl.pending.phase,'casting');
- f.s.group[1].hp=3750;f.step(301);assert.deepEqual(f.requests,[['cast',1218],['cast',1401]]);
+ f.s.group[1].hp=3750;f.step(301);assert.deepEqual(f.requests,[['cast',1218],['cast',1218]]);
 });
 test('A genuinely unacknowledged Battle Heal falls back swiftly and backs off only its target',()=>{
  const f=fastCastFixture();f.step(1199);assert.equal(f.requests.length,1);f.step(1);
@@ -804,9 +804,10 @@ test('Startup chat once per session, on joining party, never in dry run or solo'
  const f=fake(snapshot(undefined,{inParty:false}));const messages=[];
  f.a.sendPartyAlert=(_,msg)=>{messages.push(msg);return true;};
  f.ctrl.start(false,false);f.step();assert.deepEqual(messages,[]);
- f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['=====АЙБОЛИТ НА СВЯЗИ, ПРИСТУПАЮ К РАБОТЕ!=====']);
- f.ctrl.stop();f.ctrl.start(true,false);f.step();assert.equal(messages.length,1);
- f.ctrl.stop();f.ctrl.start(false,false);f.step();assert.equal(messages.length,2);
+ f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['=====Бот "Айболит" версия 0.1.18 активирован=====']);
+ f.ctrl.stop();f.ctrl.stop();assert.equal(messages.at(-1),'=====Бот "Айболит" выключен=====');assert.equal(messages.length,2);
+ f.ctrl.start(true,false);f.step();assert.equal(messages.length,2);
+ f.ctrl.stop();f.ctrl.start(false,false);f.step();assert.equal(messages.length,3);
 });
 test('Cure messages use selected category and canonical nickname, only at confirmed start',()=>{
  for(const [k,id,cat,spell] of [['cleanse',1064,'silence','CLEANSE'],['purify',4117,'paralysis','PURIFY']]){
@@ -830,12 +831,12 @@ test('Cure message from gauge fallback and no announcement on failed cast',()=>{
  g.a.sendPartyAlert=()=>{throw Error('chat unavailable');};g.ctrl.start(false,false);g.step();g.step(2500);assert(g.ctrl.running);
 });
 test('Potion confirmation is independent of healing and does not delay a critical cast',()=>{
- const f=fake(snapshot([person(1,5000,5000,{mp:2000}),person(2,2800)]));f.ctrl.start(false,false);f.step();
+ const f=fake(snapshot([person(1,5000,5000,{mp:2000}),person(2,1800)]));f.ctrl.start(false,false);f.step();
  assert.deepEqual(f.requests,[['potion'],['cast',1218]]);
  assert(f.ctrl.potionPending);assert.equal(f.ctrl.pending.action.key,'battle');
  f.s.cast=500;f.s.castStart=100;f.step();f.s.potions=9;f.s.potionCooldown=20000;f.s.potionReceived=1;f.step();assert(!f.ctrl.potionPending);
  assert.equal(f.requests.filter(x=>x[0]==='potion').length,1);
- f.s.cast=0;f.s.group[1].hp=3800;f.step();assert.deepEqual(f.requests.at(-1),['cast',1401]);
+ f.s.cast=0;f.s.group[1].hp=3800;f.step();assert.deepEqual(f.requests.at(-1),['cast',1218]);
 });
 test('Benediction may save one critical member of a party at low MP, not at high MP',()=>{
  const s=snapshot([person(1,5000,5000,{mp:500,maxMp:4000}),person(2,1200)]);
@@ -848,7 +849,7 @@ test('Balance accepts a safe redistribution despite ongoing damage, rejects unsa
 test('Battle Heal unavailable for one target is still eligible on another',()=>{
  const s=snapshot([person(1,5000),person(2,3000),person(3,3500)]);s.skills.group.ready=false;
  assert.equal(C.choose(s,new Set([2,3]),conf,new Set(['battle:2','target:2'])).targetId,3);
- s.group[2].hp=3000;assert.equal(C.choose(s,new Set([2,3]),conf,new Set(['battle:2','target:2'])).key,'battle');
+ s.group[2].hp=1900;assert.equal(C.choose(s,new Set([2,3]),conf,new Set(['battle:2','target:2'])).key,'battle');
 });
 test('Gauge updates wake observer, preserve return value and restore original method',()=>{
  const seen=[],combat={startServerSkill(){},stopSkill(){}},ui={setupGauge(){return 42;}},
@@ -868,5 +869,54 @@ test('Repeated confirmed Battle Heal on a patient still under 40% has no artific
  f.advance(450);f.emit({type:'stop'});f.s.group[1].hp=1950;f.step(1);
  assert.deepEqual(f.requests,[['cast',1218],['cast',1218]]);
  assert(!f.ctrl.blocked.has('battle:2'));
+});
+test('Emergency is per patient, repeats through 95%, ends at threshold, and cannot leak into a later injury',()=>{
+ const f=fastCastFixture(1700);
+ let count=0;
+ for(const hp of [2900,3900,4700,4750]){
+   f.emit({type:'start',skill:1218,targetId:2,duration:500});
+   f.advance(500);f.emit({type:'stop'});f.s.group[1].hp=hp;f.step(1);
+   if(hp<4750){assert(f.ctrl.emergencyCare.has(2));assert.equal(f.requests.at(-1)[1],1218);}
+   count++;
+ }
+ assert.equal(f.requests.filter(x=>x[1]===1218).length,count);
+ assert(!f.ctrl.emergencyCare.has(2));assert(!f.ctrl.active.has(2));
+ f.s.group[1].hp=3900;f.step();assert.equal(f.requests.at(-1)[1],1401);
+});
+test('Emergency patient without HP update retries after short bounded wait, never overlaps an acknowledged cast',()=>{
+ const f=fastCastFixture(1700);
+ f.emit({type:'start',skill:1218,targetId:2,duration:500});f.step(100);assert.equal(f.requests.length,1);
+ f.advance(400);f.emit({type:'stop'});f.step(1);assert.equal(f.requests.length,1);
+ f.step(149);assert.equal(f.requests.length,1);f.step(1);assert.equal(f.requests.length,2);
+});
+test('Emergency latch is cleared on death, departure or finish; not shared among group members',()=>{
+ const s=[person(1,5000),person(2,1700),person(3,3500)];
+ let active=C.updateActive(s,new Set(),conf),e=C.updateEmergency(s,new Set(),conf,active);
+ assert.deepEqual([...e],[2]);s[1].hp=4500;e=C.updateEmergency(s,e,conf,active);assert.deepEqual([...e],[2]);
+ s[1].dead=true;e=C.updateEmergency(s,e,conf,active);assert.equal(e.size,0);
+ s[1].dead=false;s[1].hp=1500;e=C.updateEmergency(s,e,conf,active);assert(e.has(2));
+ e=C.updateEmergency(s.filter(p=>p.id!==2),e,conf,active);assert.equal(e.size,0);
+});
+test('Forecast avoids group and Balance if too slow for a critical patient',()=>{
+ const s=snapshot([person(1,5000),person(2,1400,5000,{lossRate:600}),person(3,1800)]);
+ assert.equal(decide(s).key,'battle');
+ s.group[1].lossRate=0;assert.equal(decide(s).key,'balance');
+});
+test('Optional state hooks wake only on changed local values, preserve native methods and restore latest property values',()=>{
+ const seen=[],party={objectId:2,curHp:100,maxHp:100,curMp:100},me={objectId:1,curHp:90},actor={selectedId:0};
+ const wnd={update(){return 42;}};const original=wnd.update;
+ const n={ui:{partyWnd:wnd},actors:{userInfo:me,objects:new Map([[1,actor]])},community:{partyMembers:new Map([[2,party]])}};
+ const cleanup=new Adapter().observeState(n,e=>seen.push(e.type));
+ wnd.update();assert.equal(seen.length,0);party.curHp=80;assert.equal(wnd.update(),42);wnd.update();
+ me.curHp=80;me.curHp=80;actor.selectedId=2;assert.deepEqual(seen,['hp','hp','target']);
+ cleanup();assert.equal(wnd.update,original);assert.equal(me.curHp,80);assert.equal(actor.selectedId,2);
+ assert.equal(Object.getOwnPropertyDescriptor(actor,'selectedId').value,2);me.curHp=70;assert.equal(seen.length,3);
+});
+test('State observer is optional, read-only field untouched, stop removes handlers',()=>{
+ const seen=[],me=Object.freeze({objectId:1,curHp:90}),n={actors:{userInfo:me}};
+ assert.equal(new Adapter().observeState(n,e=>seen.push(e)),null);
+ const f=fake(snapshot());let notify,cleaned=0;
+ f.a.observeState=(_,fn)=>{notify=fn;return ()=>cleaned++;};
+ f.ctrl.start(false,false);notify({type:'hp'});f.ctrl.stop();notify({type:'target'});assert.equal(cleaned,1);
 });
 console.log(`\n${passed} checks passed`);

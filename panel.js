@@ -33,7 +33,7 @@
     .actions{display:flex;margin:9px 0}.actions button{width:100%}.actions button{border-radius:7px;padding:8px 6px;font-weight:750;border:1px solid #51685b;background:#2c3b32}.actions .start{background:#70d69b;border-color:#70d69b;color:#10271b}.actions .stop{background:#a54141;border-color:#b85757;color:#fff}
     .quiet{color:#9eaea3;font-size:11px}
     details{border-top:1px solid #324339;margin-top:10px;padding-top:8px}summary{cursor:pointer;color:#cce0d1;font-weight:650;user-select:none}.settings{padding-top:7px;display:grid;gap:6px}.setting{display:flex;justify-content:space-between;align-items:center;gap:7px;min-height:25px;font-size:11px}.setting input[type=number]{width:48px;min-width:0;flex:none;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px;text-align:right}.setting input[type=checkbox]{accent-color:#70d69b;width:15px;height:15px;margin:0;flex:none}.setting small{color:#9aac9f}.setting .label{flex:1;min-width:0;overflow-wrap:anywhere}.setting.range{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:4px;justify-items:stretch}.setting.range .label{grid-column:1/-1}.setting.range input[type=number]{width:100%;text-align:center}.setting.range .quiet{text-align:center}.setting.tank{display:grid;grid-template-columns:minmax(0,1fr);gap:4px}.setting.tank input{width:100%;min-width:0;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px}.settings{grid-template-columns:minmax(0,1fr)}.reset{max-width:100%;white-space:normal;overflow-wrap:anywhere;font-size:11px;background:#223229;border:1px solid #43584a;border-radius:5px;padding:6px}.log-select{width:100%;min-width:0;margin:6px 0;padding:4px;background:#1a251e;color:#eef6ee;border:1px solid #486052;border-radius:4px;font-size:11px}.foot{font-size:10px;color:#9bad9f;margin-top:8px}.check{display:flex;align-items:center;gap:6px;font-size:11px;color:#b8c9bc}.check input{accent-color:#70d69b;margin:0;flex:none}.warning{color:#e3ba76}
-    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.17 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
+    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.18 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
     <div class="body" id="body"><div class="status"><span class="dot" id="dot"></span><span id="status">Ожидаем клиент</span></div>
     <div class="actions"><button class="start" id="toggle">Включить</button></div>
     <div class="warning quiet" id="shotWarning" style="margin-top:5px" hidden></div>
@@ -72,7 +72,7 @@
     $('visibility').textContent=document.hidden?'Фоновая вкладка: браузер может замедлять таймеры.':'';
   }
   function persist(){try{localStorage.setItem(KEY,JSON.stringify({...settings,thresholds014:true,thresholds016:true}));}catch{/* preferences are optional */}}
-  const ranges=[['start','Major Heal: начало (%)'],['finish','Окончание лечения (%)'],['emergency','Greater Battle Heal: крит. HP (%)'],['groupStart','Major Group Heal: начало (%)'],['potionMp','Зелье при MP ≤ (%)'],['restoreDeficit','Restore Life: дефицит HP (%)']];
+  const ranges=[['start','Major Heal: начало (%)'],['finish','Окончание лечения (%)'],['emergency','Greater Battle Heal: экстренный HP (%)'],['groupStart','Major Group Heal: начало (%)'],['potionMp','Зелье при MP ≤ (%)'],['restoreDeficit','Restore Life: дефицит HP (%)']];
   const fields=[['groupMin','Major Group Heal: мин. раненых',2,9],
     ['balanceCritical','Balance Life: крит. HP (%)',1,100],['balanceSafe','Balance Life: безопасный HP (%)',1,100],['beneCritical','Benediction: крит. HP (%)',1,100],
     ['singleRange','Радиус одиночных хилов',1,600],['groupRange','Радиус массовых хилов',1,740]];
@@ -82,7 +82,7 @@
     const row=el('div','setting range');row.append(el('span','label',label));
     for(const [i,key] of [[0,k],[1,k+'Max']]){
       if(i)row.append(el('span','quiet','–'));
-      const input=el('input');input.type='number';input.min=k==='restoreDeficit'?30:1;input.max=k==='restoreDeficit'?99:100;input.step=1;
+      const input=el('input');input.type='number';input.min=k==='restoreDeficit'?30:1;input.max=k==='restoreDeficit'?99:k==='emergency'?40:100;input.step=1;
       input.setAttribute('aria-label',label+(i?' максимум':' минимум'));
       row.append(input);controls.push({k:key,input,kind:'number'});
       input.addEventListener('change',()=>apply({...settings,[key]:input.value}));

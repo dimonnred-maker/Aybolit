@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Aybolit
 // @namespace    https://github.com/dimonnred-maker/Aybolit
-// @version      0.1.17
+// @version      0.1.18
 // @description  Помощник бишопа L2W.io: автохил группы и зелье маны
 // @match        https://l2w.io/*
 // @match        https://*.l2w.io/*
@@ -60,7 +60,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
 /* Tampermonkey entry; downloaded code runs in the game page, not the GM sandbox. */
 (async()=>{
   'use strict';
-  const installed='0.1.17';
+  const installed='0.1.18';
   const page=typeof unsafeWindow==='undefined'?window:unsafeWindow;
   if(page.__AybolitBooting||page.__BishopHelperPanel)return;
   page.__AybolitBooting=true;
@@ -87,7 +87,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
     vitalize: {id:1020,name:'Vitalize',mp:144,power:780,heal:780,time:3129,ore:0},
     prayer: {id:1307,name:'Prayer',mp:272,power:0,heal:0,time:2503,ore:0,group:true}
   });
-  const DEFAULTS = Object.freeze({ start: 78, startMax:90, finish: 95, finishMax:100, emergency: 50, emergencyMax:65, restoreDeficit: 30, restoreDeficitMax:40,
+  const DEFAULTS = Object.freeze({ start: 78, startMax:90, finish: 95, finishMax:100, emergency: 40, emergencyMax:40, restoreDeficit: 30, restoreDeficitMax:40,
     groupStart: 78, groupStartMax:90, groupMin: 2, balanceCritical: 30, balanceSafe: 45, beneCritical: 25,
     potionMp: 60, potionMpMax:70, singleRange: 600, groupRange: 740,
     skills: Object.freeze(Object.fromEntries(Object.keys(SKILLS).map(k => [k,true]))), potion: true, followLeader: false, attackAlert: false, oathReturn: false, resourceAlert: false, diagnosticLog: false });
@@ -108,7 +108,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
     normalize('finish');
     normalize('start',c.finish);
     normalize('groupStart',c.finish);
-    normalize('emergency',c.start);
+    normalize('emergency',Math.min(40,c.start));
     normalize('potionMp');
     c.groupMin = Math.round(clamp(c.groupMin,2,9));
     c.restoreDeficit = clamp(c.restoreDeficit, 30, 99);
@@ -146,7 +146,17 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
     }
     return next;
   }
-  function choose(s, active, c, blocked = new Set(), settling = new Set()) {
+  // Emergency is latched per living patient, not per group or cast.
+  function updateEmergency(group, previous, c, active) {
+    const next = new Set();
+    for (const p of group) {
+      if (!alive(p) || !active.has(p.id)) continue;
+      const h = pct(p.hp,p.maxHp);
+      if (h < c.finish && (previous.has(p.id) || h <= Math.min(40,c.emergency))) next.add(p.id);
+    }
+    return next;
+  }
+  function choose(s, active, c, blocked = new Set(), settling = new Set(), emergencyCare = updateEmergency(s?.group??[],new Set(),c,active)) {
     if (!s || !alive(s.self)) return null;
     const group = s.group.filter(alive);
     const hpct = p => pct(p.hp,p.maxHp);
@@ -157,7 +167,9 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
     const groupReady = groupAll.every(p=>!settling.has(p.id));
     const groupCare = groupAll.filter(p=>need(p) || hpct(p)<=c.groupStart);
     const massCare = groupAll.filter(p=>!settling.has(p.id)&&(hpct(p)<=c.groupStart || (c.groupContinuing===true && need(p))));
-    const urgent = p => hpct(p) <= c.emergency;
+    const urgent = p => emergencyCare.has(p.id);
+    const time = k => Math.max(1,s.skills[k]?.time ?? SKILLS[k].time);
+    const projected = (p,k) => p.hp-(p.lossRate||0)*time(k)/1000;
     const ranked = [...single].sort((a,b)=>hpct(a)-hpct(b) || (b.lossRate||0)-(a.lossRate||0) || Number(b.self)-Number(a.self));
     const data = k => s.skills[k];
     const ready = (k,p) => {
@@ -166,10 +178,10 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
     };
     const action = (k,p,reason, targets = []) => ({ type:'heal', key:k, skillId:SKILLS[k].id, targetId:p?.id ?? null,
       reason, affected:p ? [p.id] : targets.map(t=>t.id) });
-    const time = k => Math.max(1,data(k)?.time ?? SKILLS[k].time);
+
     // Benediction has priority over a potion only in a genuine group emergency.
     if (groupAll.length >= 2 && groupCare.some(p=>!settling.has(p.id)&&hpct(p)<=c.beneCritical) &&
-      pct(s.self.mp,s.self.maxMp)<25 && ready('bene'))
+      pct(s.self.mp,s.self.maxMp)<25 && ready('bene') && groupCare.filter(p=>hpct(p)<=c.beneCritical).every(p=>projected(p,'bene')>0))
       return action('bene',null,'Критическая ситуация в группе, MP < 25%',groupAll);
     // Balance is not a net heal; predict the resulting weighted percentage for every affected member.
     const weakest = [...groupAll].sort((a,b)=>hpct(a)-hpct(b))[0];
@@ -184,22 +196,24 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
       const currentProjected = p => hpct(p) - (p.lossRate||0)*time('balance')/1000/p.maxHp*100;
       const safe = average >= c.balanceSafe && average > hpct(weakest) &&
         projected(weakest)>currentProjected(weakest) &&
-        groupAll.every(p=>projected(p)>=c.balanceCritical);
+        groupAll.every(p=>projected(p)>=c.balanceCritical && currentProjected(p)>0);
       if (safe) return action('balance',null,`Выравнивание HP до ≈${Math.round(average)}%`,groupAll);
     }
-    // A single severely injured member needs the fast Battle Heal even
-    // if ordinary wounds elsewhere meet the group threshold. If several
-    // members are severely injured, prefer the available group heal.
-    const emergency = ranked.find(p=>need(p)&&urgent(p));
+    // One emergency patient takes precedence over routine group healing.
+    // If several are currently below 40%, mass heal may help all of them,
+    // unless its cast is predicted to be too slow to save a reachable patient.
+    const emergencies = ranked.filter(p=>need(p)&&urgent(p)).sort((a,b)=>
+      Number(projected(a,'group')>0)-Number(projected(b,'group')>0)||hpct(a)-hpct(b));
+    const emergency = emergencies.find(p=>ready('battle',p));
     const severe = groupAll.filter(p=>need(p)&&!settling.has(p.id)&&hpct(p)<=40);
-    if(emergency&&hpct(emergency)<=40&&severe.length===1&&ready('battle',emergency))
-      return action('battle',emergency,'Экстренный быстрый хил: HP ≤ 40%');
+    if(emergency && (severe.length<2 || projected(emergency,'group')<=0 || !ready('group')))
+      return action('battle',emergency,'Экстренное лечение до целевого HP');
     if (massCare.length>=c.groupMin && ready('group'))
       return action('group',null,`Массовый хил · ${massCare.length} раненых`,groupAll);
     const groupOnlyCritical=groupAll.some(p=>need(p)&&!settling.has(p.id)&&!inRange(p,c.singleRange)&&hpct(p)<30);
     if(groupOnlyCritical&&(!emergency||hpct(emergency)>=30)&&ready('group'))
       return action('group',null,'Экстренный массовый хил: цель вне одиночного радиуса',groupAll);
-    if (emergency && ready('battle',emergency)) return action('battle',emergency,'Критически низкое HP');
+    if (emergency) return action('battle',emergency,'Экстренное лечение до целевого HP');
     if (groupOnlyCritical&&ready('group')) return action('group',null,'Экстренный массовый хил: цель вне одиночного радиуса',groupAll);
     for (const p of ranked.filter(need)) {
       const restore = Math.min(deficit(p),p.maxHp*0.30);
@@ -210,7 +224,6 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
         return action('restore',p,'Выгодное процентное восстановление');
       if (urgent(p) && ready('battle',p)) return action('battle',p,'Критически низкое HP');
       if (ready('major',p)) return action('major',p,'Долечивание до целевого HP');
-      if (ready('battle',p)) return action('battle',p,'Major Heal недоступен');
       // Restore fallback also works if ore or normal heals are not available.
       if (p.hp-(p.lossRate||0)*time('restore')/1000>p.maxHp*0.1 && deficit(p)>=p.maxHp*c.restoreDeficit/100 && ready('restore',p))
         return action('restore',p,'Обычные хилы недоступны');
@@ -272,14 +285,14 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
       }
     }
   }
-  function chooseAction(s,active,c,blocked,settling,effects,t,prayerDue){
+  function chooseAction(s,active,c,blocked,settling,effects,t,prayerDue,emergencyCare=updateEmergency(s?.group??[],new Set(),c,active)){
     if(!alive(s?.self))return null;
     if(s.self.magicBlocked||effects.for(s.self).some(e=>direct(e.category)||e.category==='paralysis'))return null;
     const ranked=s.group.filter(p=>inRange(p,c.singleRange)&&!settling.has(p.id)).sort((a,b)=>pct(a.hp,a.maxHp)-pct(b.hp,b.maxHp));
     const ready=(k,p)=>c.skills[k]&&s.skills[k]?.ready===true&&s.self.mp>=s.skills[k].mp&&s.ore>=SKILLS[k].ore&&(SKILLS[k].water||0)<=(s.holyWater??0)&&!blocked.has(k+':*')&&(!p||(!blocked.has(k+':'+p.id)&&!blocked.has('target:'+p.id)));
     const care=new Set(active);
     for(const id of effects.stabilize)care.add(id);
-    const normal=choose(s,care,c,blocked,settling);
+    const normal=choose(s,care,c,blocked,settling,emergencyCare);
     const critical=p=>pct(p.hp,p.maxHp)<30||effects.stabilize.has(p.id);
     // Keep critical group actions first; stabilized patients get their cure
     // before ordinary follow-up, including Battle Heal above 50%.
@@ -315,7 +328,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
     return c.potion && alive(s?.self) && s.self.maxMp>0 && pct(s.self.mp,s.self.maxMp)<=c.potionMp &&
       s.potions>0 && s.potionCooldown===0;
   }
-  return {ITEMS,SKILLS,DEFAULTS,RANGE_KEYS,config,sampleThreshold,cycleConfig,pct,alive,inRange,updateActive,choose,potionNeeded,classify,Effects,chooseAction,CATEGORIES};
+  return {ITEMS,SKILLS,DEFAULTS,RANGE_KEYS,config,sampleThreshold,cycleConfig,pct,alive,inRange,updateActive,updateEmergency,choose,potionNeeded,classify,Effects,chooseAction,CATEGORIES};
 });
 ;
 /* Aybolit v0.1 — client adapter and non-overlapping action state machine. */
@@ -379,7 +392,9 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
   }
   const OATH_ID=49807, OATH_DELAY=5000, OATH_STOP_WAIT=1800;
   const ATTACK_MESSAGE='=====МЕНЯ БЬЮТ=====';
-  const START_MESSAGE='=====АЙБОЛИТ НА СВЯЗИ, ПРИСТУПАЮ К РАБОТЕ!=====';
+  const VERSION='0.1.18';
+  const START_MESSAGE='=====Бот "Айболит" версия '+VERSION+' активирован=====';
+  const STOP_MESSAGE='=====Бот "Айболит" выключен=====';
   const ALERT_INTERVAL=10000, ALERT_MAX_AGE=1000, FOLLOW_STOP_TIMEOUT=30000;
   function inParty(n,id){
     const members=n?.community?.partyMembers;
@@ -582,6 +597,41 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
       }catch{}
       return ()=>{for(const undo of clean.reverse())try{undo();}catch{}};
     }
+    observeState(n,notify) {
+      // Only local state already observed in the client. Optional hooks are
+      // restored exactly, and the 50 ms poll remains the authoritative fallback.
+      const clean=[];
+      const emit=type=>{try{notify({type});}catch{}};
+      const wnd=n?.ui?.partyWnd;
+      if(typeof wnd?.update==='function')try{
+        const key='update',original=wnd[key],own=Object.getOwnPropertyDescriptor(wnd,key);
+        const snapshot=()=>Array.from(n.community?.partyMembers?.values?.()??[],p=>[p.objectId,p.curHp,p.maxHp,p.curMp].join(':')).join('|');
+        let previous=snapshot();
+        const wrapper=function(...args){
+          const result=original.apply(this,args);
+          try{const current=snapshot();if(current!==previous){previous=current;emit('hp');}}catch{}
+          return result;
+        };
+        wnd[key]=wrapper;
+        if(wnd[key]===wrapper)clean.push(()=>{if(wnd[key]===wrapper){if(own)Object.defineProperty(wnd,key,own);else delete wnd[key];}});
+      }catch{}
+      // Watch only existing configurable writable own data fields. Never
+      // replace native accessor descriptors or send a command from a setter.
+      const watch=(object,key,type)=>{
+        try{
+          const d=Object.getOwnPropertyDescriptor(object,key);
+          if(!d?.configurable||!d.writable||!Object.hasOwn(d,'value'))return;
+          let value=d.value;
+          const get=()=>value,set=next=>{const changed=next!==value;value=next;if(changed)emit(type);};
+          Object.defineProperty(object,key,{configurable:true,enumerable:d.enumerable,get,set});
+          clean.push(()=>{if(Object.getOwnPropertyDescriptor(object,key)?.get===get)Object.defineProperty(object,key,{...d,value});});
+        }catch{}
+      };
+      const me=n?.actors?.userInfo,actor=n?.actors?.objects?.get?.(me?.objectId);
+      watch(me,'curHp','hp');
+      watch(actor,'selectedId','target');
+      return clean.length?()=>{for(const undo of clean.reverse())try{undo();}catch{}}:null;
+    }
     observeOath(n,notify) {
       const combat=n?.combat;
       if(typeof combat?.startServerSkill!=='function'||typeof combat.stopSkill!=='function')return null;
@@ -649,7 +699,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
         s.network.session.game.requestAutoSoulShot(s.shots.itemId,true);
     }
   }
-  const POLL=50, TARGET_TIMEOUT=1800, START_TIMEOUT=2200, FAST_START_TIMEOUT=1200, POTION_TIMEOUT=1800, HP_TIMEOUT=450, RETRY_TIMEOUT=1800, SHOT_RETRY=5000;
+  const POLL=50, TARGET_TIMEOUT=1800, START_TIMEOUT=2200, FAST_START_TIMEOUT=1200, POTION_TIMEOUT=1800, HP_TIMEOUT=450, EMERGENCY_HP_TIMEOUT=150, RETRY_TIMEOUT=1800, SHOT_RETRY=5000;
   // Per-tab journal, survives F5. No time-based truncation; storage errors are visible
   // and recording continues in memory. No game objects, packets, credentials or chat history.
   class Journal {
@@ -698,7 +748,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
     start(settings,character,dry,partial){
       this.detach();this.sequence=Math.max(this.sequence,...this.list().map(x=>x.sequence??0))+1;
       this.id=String(this.sequence);this.active=true;this.lastSample=-Infinity;this.lastFingerprint=null;this.lastStateAt=-Infinity;
-      this.data={schema:1,version:'0.1.17',sequence:this.sequence,character,dry,startedAt:new Date().toISOString(),partial,endedAt:null,events:[]};
+      this.data={schema:1,version:VERSION,sequence:this.sequence,character,dry,startedAt:new Date().toISOString(),partial,endedAt:null,events:[]};
       this.add('start',{settings});this.prune();this.flush();this.revision++;
     }
     resume(settings,character,dry){
@@ -732,12 +782,12 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
       this.lastSample=t;
       const decision=choose(), f=s.follow;
       const state={
-        thresholds:c.config,active:[...c.active],settling:[...c.settling.keys()],blocked:[...c.blocked],
+        thresholds:c.config,active:[...c.active],emergencyCare:[...c.emergencyCare],settling:[...c.settling.keys()],blocked:[...c.blocked],
         group:s.group.map(p=>({id:p.id,name:p.name,hp:p.hp,maxHp:p.maxHp,mp:p.mp,maxMp:p.maxMp,distance:p.distance,dead:p.dead,lossRate:p.lossRate??0,effects:p.effects??null,magicBlocked:!!p.magicBlocked})),
         skills:Object.fromEntries(Object.entries(s.skills).map(([k,v])=>[k,{level:v.level,ready:v.ready,cooldown:v.cooldown,mp:v.mp,time:v.time}])),
         resources:{ore:s.ore,holyWater:s.holyWater,potions:s.potions,potionCooldown:s.potionCooldown,shots:s.shots},
         target:s.target,cast:s.cast,phase:c.pending?.phase??null,pending:c.pending?.action?.key??null,potionPending:!!c.potionPending,
-        nativeObserver:!!c.skillCleanup,nativeCast:!!c.pending?.nativeStart,visibility:globalThis.document?.visibilityState??null,tickGap:c.tickGap??null,
+        nativeObserver:!!c.skillCleanup,stateObserver:!!c.stateCleanup,nativeCast:!!c.pending?.nativeStart,visibility:globalThis.document?.visibilityState??null,tickGap:c.tickGap??null,
         decision:decision?{key:decision.key,targetId:decision.targetId,reason:decision.reason,affected:decision.affected}:null,
         follow:f?{leaderId:f.leaderId,distance:f.distance,available:f.leaderAvailable,following:f.followingLeader,otherActor:!!f.desiredActor&&!f.followingLeader,moving:f.locomotion,teleporting:f.teleporting,suspended:!!c.followRun?.suspended}:null,
         mainTank:resolveMainTank(s.tankRoster,c.tankName),oath:s.oath,oathPhase:c.oathCast?.phase??c.oathQueue?.phase??null,status:c.status
@@ -764,10 +814,10 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
       this.adapter=adapter;this.settings=C.config(settings);this.rng=rng;this.config=C.cycleConfig(this.settings,rng);this.now=now;
       this.cycleHadCare=false;this.groupContinuing=false;
       this.effects=new C.Effects();this.prayerDue=0;
-      this.running=false;this.dry=false;this.active=new Set();this.settling=new Map();this.blocked=new Map();this.loss=new Map();
+      this.running=false;this.dry=false;this.active=new Set();this.emergencyCare=new Set();this.settling=new Map();this.blocked=new Map();this.loss=new Map();
       this.followRun=null;this.followStop=null;this.followStopTimer=null;this.autoTimer=true;
       this.oathCleanup=null;this.oathToken=null;this.oathQueue=null;this.oathCast=null;this.oathSeen=null;
-      this.skillCleanup=null;this.skillToken=null;this.lastTick=null;this.tickGap=null;
+      this.skillCleanup=null;this.skillToken=null;this.stateCleanup=null;this.wakeToken=null;this.lastTick=null;this.tickGap=null;
       this.hitCleanup=null;this.hitToken=null;this.hitPending=null;this.lastHit=-Infinity;this.lastAlert=-Infinity;
       this.tankName='';this.tankAlertSent=false;this.tankAlertNext=-Infinity;this.tankConfirmedId=null;this.tankConfirmNext=-Infinity;
       this.startNoticeSent=false;this.startNoticeNext=-Infinity;this.potionPending=null;
@@ -839,6 +889,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
     }
     refreshActive(s){
       this.active=C.updateActive(s.group,this.active,this.config);
+      this.emergencyCare=C.updateEmergency(s.group,this.emergencyCare,this.config,this.active);
       if(this.active.size)this.cycleHadCare=true;
     }
     start(dry=false,autoTimer=true) {
@@ -851,24 +902,51 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
       else {clearInterval(this.followStopTimer);this.followStopTimer=null;}
       this.followRun=null;this.autoTimer=autoTimer;
       this.config=C.cycleConfig(this.settings,this.rng);this.cycleHadCare=false;this.groupContinuing=false;
-      this.effects=new C.Effects();this.prayerDue=0;this.running=true;this.dry=dry;this.game=s.game;this.network=s.network;this.character=s.self.id;this.active=new Set();this.loss.clear();this.blocked.clear();this.settling.clear();this.pending=null;this.errors=0;this.last=s;this.logs=[];this.shotRequests.clear();this.shotNotice='';
+      this.effects=new C.Effects();this.prayerDue=0;this.running=true;this.dry=dry;this.game=s.game;this.network=s.network;this.character=s.self.id;this.active=new Set();this.emergencyCare.clear();this.loss.clear();this.blocked.clear();this.settling.clear();this.pending=null;this.errors=0;this.last=s;this.logs=[];this.shotRequests.clear();this.shotNotice='';
       this.tankAlertSent=false;this.tankAlertNext=-Infinity;this.tankConfirmedId=null;this.tankConfirmNext=-Infinity;
       this.startNoticeSent=false;this.startNoticeNext=-Infinity;this.potionPending=null;
       this.resourceNotices.clear();this.journal.detach();
       if(this.settings.diagnosticLog)this.journal.start(this.settings,this.character,dry,false);
       this.log(dry?'Симуляция: команды не отправляются':'Лечение включено');
       this.status=dry?'Симуляция':'Активен';
-      this.lastTick=null;this.tickGap=null;this.syncSkillHook();this.syncHitHook();this.syncOathHook();
+      this.lastTick=null;this.tickGap=null;this.syncSkillHook();this.syncStateHook();this.syncHitHook();this.syncOathHook();
       if(autoTimer)this.timer=setInterval(()=>this.tick(),POLL);
       return true;
     }
     stop(reason='Остановлен') {
       const wasRunning=this.running;
       clearInterval(this.timer);this.timer=null;this.running=false;this.tankName='';this.tankAlertSent=false;this.tankConfirmedId=null;this.tankConfirmNext=-Infinity;
-      this.detachHitHook();this.detachOathHook();this.detachSkillHook();this.oathCast=null;
+      this.detachHitHook();this.detachOathHook();this.detachSkillHook();this.detachStateHook();this.oathCast=null;
+      if(wasRunning&&!this.dry)try{
+        const s=this.adapter.capture();
+        if(s&&s.network===this.network&&s.game===this.game&&s.self.id===this.character&&s.inParty&&this.adapter.sendPartyAlert?.(s,STOP_MESSAGE))this.log('Чат группы: '+STOP_MESSAGE);
+      }catch{this.log('Оповещение об остановке: чат недоступен');}
       if(wasRunning&&!this.dry)this.requestFollowStop();
-      this.pending=null;this.potionPending=null;this.settling.clear();this.active.clear();this.blocked.clear();this.status=reason;this.log(reason);if(wasRunning)this.journal.end(reason);
+      this.pending=null;this.potionPending=null;this.settling.clear();this.active.clear();this.emergencyCare.clear();this.blocked.clear();this.status=reason;this.log(reason);if(wasRunning)this.journal.end(reason);
       if(this.followStop&&this.autoTimer&&!this.followStopTimer)this.followStopTimer=setInterval(()=>this.drainFollowStop(),POLL);
+    }
+    queueWake(){
+      const token=this.wakeToken;
+      if(!this.autoTimer||!this.running||!token||token.queued)return;
+      token.queued=true;
+      queueMicrotask(()=>{token.queued=false;if(this.running&&this.wakeToken===token)this.tick();});
+    }
+    syncStateHook(){
+      this.detachStateHook();
+      const token={};this.wakeToken=token;
+      if(this.dry||typeof this.adapter.observeState!=='function')return;
+      try{this.stateCleanup=this.adapter.observeState(this.network,e=>{
+        if(this.wakeToken!==token||!this.running)return;
+        // Don't do a full extra capture while a confirmed cast is running.
+        // Its completion will wake us anyway. Target confirmation wakes only
+        // a pending selection, and HP events wake idle/selection decisions.
+        if(e.type==='target'&&this.pending?.phase!=='target')return;
+        if(e.type==='hp'&&this.pending&&this.pending.phase!=='target')return;
+        this.queueWake();
+      });}catch{this.stateCleanup=null;}
+    }
+    detachStateHook(){
+      this.wakeToken=null;try{this.stateCleanup?.();}catch{}this.stateCleanup=null;
     }
     detachSkillHook(){
       this.skillToken=null;try{this.skillCleanup?.();}catch{}this.skillCleanup=null;
@@ -879,7 +957,8 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
       const token={};this.skillToken=token;
       try{this.skillCleanup=this.adapter.observeOwnSkills(this.network,e=>{
         if(!this.running||this.skillToken!==token)return;
-        const q=this.pending;if(!q||!['start','casting'].includes(q.phase))return;
+        const q=this.pending;if(e.type==='wake'){this.queueWake();return;}
+        if(!q||!['start','casting'].includes(q.phase))return;
         const t=this.now();
         if(e.type==='start'){
           if(q.nativeStart||e.skill!==q.action.skillId||q.action.targetId!==null&&e.targetId!==q.action.targetId)return;
@@ -887,10 +966,10 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
         }else if(e.type==='stop'){
           if(!q.nativeStart||q.nativeStop!==undefined)return;
           q.nativeStop=t;
-        }else if(e.type!=='wake')return;
-        if(e.type!=='wake'&&this.journal.active)this.journal.add('native-cast',{event:e.type,key:q.action.key,skillId:q.action.skillId,targetId:q.action.targetId,duration:e.type==='start'?e.duration:null});
+        }else return;
+        if(this.journal.active)this.journal.add('native-cast',{event:e.type,key:q.action.key,skillId:q.action.skillId,targetId:q.action.targetId,duration:e.type==='start'?e.duration:null});
         // React to the actual client's completed event, outside the game's own call stack.
-        if(this.autoTimer&&!token.queued){token.queued=true;queueMicrotask(()=>{token.queued=false;if(this.running&&this.skillToken===token)this.tick();});}
+        this.queueWake();
       });}catch{this.skillCleanup=null;}
       if(!this.skillCleanup)this.skillToken=null;
     }
@@ -1094,7 +1173,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
         if(!v)v={hp:p.hp,at:t,rate:0,rateAt:t};
         v.rate*=Math.exp(-Math.max(0,t-v.rateAt)/3000);v.rateAt=t;
         if(p.hp!==v.hp) {
-          if(p.hp<v.hp && !this.settling.has(p.id))v.rate=Math.max(v.rate,(v.hp-p.hp)*1000/Math.max(750,t-v.at));
+          if(p.hp<v.hp && !this.settling.get(p.id)?.balance)v.rate=Math.max(v.rate,(v.hp-p.hp)*1000/Math.max(750,t-v.at));
           v.hp=p.hp;v.at=t;
         }
         p.lossRate=v.rate;this.loss.set(p.id,v);
@@ -1111,7 +1190,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
         const id=this.adapter.identity?.();
         if(id && id.game===this.game && id.network===this.network && id.character===this.character){
           // Same character is temporarily unavailable (e.g. loading a new zone).
-          this.pending=null;this.potionPending=null;this.settling.clear();this.loss.clear();this.hitPending=null;this.oathQueue=null;this.oathCast=null;
+          this.pending=null;this.potionPending=null;this.settling.clear();this.loss.clear();this.emergencyCare.clear();this.hitPending=null;this.oathQueue=null;this.oathCast=null;
           if(this.followRun){this.followRun.suspended=true;this.followRun.owned=false;}
           this.clearFollowStop();this.status='Ожидаем загрузку клиента';
           return;
@@ -1138,7 +1217,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
         this.nextHealthCycle();
         this.refreshActive(s);
       }
-      const choose=()=>C.chooseAction(s,this.active,this.config,new Set(this.blocked.keys()),new Set(this.settling.keys()),this.effects,t,this.prayerDue);
+      const choose=()=>C.chooseAction(s,this.active,this.config,new Set(this.blocked.keys()),new Set(this.settling.keys()),this.effects,t,this.prayerDue,this.emergencyCare);
       if(this.journal.active)this.journal.snapshot(s,this,t,choose);
       if(this.dry){
         const a=choose();this.status=a?`Симуляция: ${SKILLS[a.key].name} — ${s.group.find(p=>p.id===a.targetId)?.name??a.reason}`:
@@ -1169,7 +1248,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
           // Situation changed while waiting; recompute, not a stale queued cast.
         }else if(t>=q.until)this.fail(q.action,'Цель не подтвердилась');
         else {const urgent=choose();const patient=s.group.find(p=>p.id===urgent?.targetId);
-          if(urgent&&(urgent.targetId===null||urgent.targetId!==q.action.targetId&&patient&&C.pct(patient.hp,patient.maxHp)<30)){this.pending=null;this.blocked.set('target:'+q.action.targetId,t+RETRY_TIMEOUT);this.log('Пересмотр цели: срочное действие');}
+          if(urgent&&(urgent.targetId===null||urgent.targetId!==q.action.targetId&&patient&&C.pct(patient.hp,patient.maxHp)<=40)){this.pending=null;this.blocked.set('target:'+q.action.targetId,t+RETRY_TIMEOUT);this.log('Пересмотр цели: срочное действие');}
           else {this.status='Выбор цели';return;}}
       } else if(q?.phase==='start'){
         if(q.nativeStart){
@@ -1242,7 +1321,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
       for(const p of fresh.group)p.lossRate=this.loss.get(p.id)?.rate??p.lossRate??0;
       this.refreshActive(fresh);
       this.effects.update(fresh.group);
-      const current=C.chooseAction(fresh,this.active,this.config,new Set(this.blocked.keys()),new Set(this.settling.keys()),this.effects,t,this.prayerDue);
+      const current=C.chooseAction(fresh,this.active,this.config,new Set(this.blocked.keys()),new Set(this.settling.keys()),this.effects,t,this.prayerDue,this.emergencyCare);
       if(!current || current.key!==a.key || current.targetId!==a.targetId)return;
       s=fresh;a=current;
       this.maintainShots(s,t);
@@ -1281,7 +1360,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
         const balance=q.action.key==='balance';
         if(balance && p.hp<hp && C.pct(p.hp,p.maxHp)<this.config.finish)this.active.add(id);
         if(Math.abs(p.hp-hp)<minChange && (balance || C.pct(p.hp,p.maxHp)<this.config.finish))
-          this.settling.set(id,{hp,until:t+HP_TIMEOUT,minChange,balance});
+          this.settling.set(id,{hp,until:t+(q.action.key==='battle'&&this.emergencyCare.has(id)&&C.pct(p.hp,p.maxHp)<=40?EMERGENCY_HP_TIMEOUT:HP_TIMEOUT),minChange,balance});
       }
       this.log(`${SKILLS[q.action.key].name}: индикатор завершён`);
       if(this.journal.active)this.journal.add('cast-result',{key:q.action.key,targetId:q.action.targetId,outcome:'cast-indicator-ended',elapsedMs:t-(q.requestedAt??t),native:!!q.nativeStart});
@@ -1326,7 +1405,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
     .actions{display:flex;margin:9px 0}.actions button{width:100%}.actions button{border-radius:7px;padding:8px 6px;font-weight:750;border:1px solid #51685b;background:#2c3b32}.actions .start{background:#70d69b;border-color:#70d69b;color:#10271b}.actions .stop{background:#a54141;border-color:#b85757;color:#fff}
     .quiet{color:#9eaea3;font-size:11px}
     details{border-top:1px solid #324339;margin-top:10px;padding-top:8px}summary{cursor:pointer;color:#cce0d1;font-weight:650;user-select:none}.settings{padding-top:7px;display:grid;gap:6px}.setting{display:flex;justify-content:space-between;align-items:center;gap:7px;min-height:25px;font-size:11px}.setting input[type=number]{width:48px;min-width:0;flex:none;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px;text-align:right}.setting input[type=checkbox]{accent-color:#70d69b;width:15px;height:15px;margin:0;flex:none}.setting small{color:#9aac9f}.setting .label{flex:1;min-width:0;overflow-wrap:anywhere}.setting.range{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:4px;justify-items:stretch}.setting.range .label{grid-column:1/-1}.setting.range input[type=number]{width:100%;text-align:center}.setting.range .quiet{text-align:center}.setting.tank{display:grid;grid-template-columns:minmax(0,1fr);gap:4px}.setting.tank input{width:100%;min-width:0;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px}.settings{grid-template-columns:minmax(0,1fr)}.reset{max-width:100%;white-space:normal;overflow-wrap:anywhere;font-size:11px;background:#223229;border:1px solid #43584a;border-radius:5px;padding:6px}.log-select{width:100%;min-width:0;margin:6px 0;padding:4px;background:#1a251e;color:#eef6ee;border:1px solid #486052;border-radius:4px;font-size:11px}.foot{font-size:10px;color:#9bad9f;margin-top:8px}.check{display:flex;align-items:center;gap:6px;font-size:11px;color:#b8c9bc}.check input{accent-color:#70d69b;margin:0;flex:none}.warning{color:#e3ba76}
-    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.17 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
+    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.18 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
     <div class="body" id="body"><div class="status"><span class="dot" id="dot"></span><span id="status">Ожидаем клиент</span></div>
     <div class="actions"><button class="start" id="toggle">Включить</button></div>
     <div class="warning quiet" id="shotWarning" style="margin-top:5px" hidden></div>
@@ -1365,7 +1444,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
     $('visibility').textContent=document.hidden?'Фоновая вкладка: браузер может замедлять таймеры.':'';
   }
   function persist(){try{localStorage.setItem(KEY,JSON.stringify({...settings,thresholds014:true,thresholds016:true}));}catch{/* preferences are optional */}}
-  const ranges=[['start','Major Heal: начало (%)'],['finish','Окончание лечения (%)'],['emergency','Greater Battle Heal: крит. HP (%)'],['groupStart','Major Group Heal: начало (%)'],['potionMp','Зелье при MP ≤ (%)'],['restoreDeficit','Restore Life: дефицит HP (%)']];
+  const ranges=[['start','Major Heal: начало (%)'],['finish','Окончание лечения (%)'],['emergency','Greater Battle Heal: экстренный HP (%)'],['groupStart','Major Group Heal: начало (%)'],['potionMp','Зелье при MP ≤ (%)'],['restoreDeficit','Restore Life: дефицит HP (%)']];
   const fields=[['groupMin','Major Group Heal: мин. раненых',2,9],
     ['balanceCritical','Balance Life: крит. HP (%)',1,100],['balanceSafe','Balance Life: безопасный HP (%)',1,100],['beneCritical','Benediction: крит. HP (%)',1,100],
     ['singleRange','Радиус одиночных хилов',1,600],['groupRange','Радиус массовых хилов',1,740]];
@@ -1375,7 +1454,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
     const row=el('div','setting range');row.append(el('span','label',label));
     for(const [i,key] of [[0,k],[1,k+'Max']]){
       if(i)row.append(el('span','quiet','–'));
-      const input=el('input');input.type='number';input.min=k==='restoreDeficit'?30:1;input.max=k==='restoreDeficit'?99:100;input.step=1;
+      const input=el('input');input.type='number';input.min=k==='restoreDeficit'?30:1;input.max=k==='restoreDeficit'?99:k==='emergency'?40:100;input.step=1;
       input.setAttribute('aria-label',label+(i?' максимум':' минимум'));
       row.append(input);controls.push({k:key,input,kind:'number'});
       input.addEventListener('change',()=>apply({...settings,[key]:input.value}));

@@ -14,6 +14,7 @@ const header=[
   '// @connect      raw.githubusercontent.com','// @sandbox      JavaScript','// @noframes',
   '// @updateURL    '+url,'// @downloadURL  '+url,'// ==/UserScript==',''
 ].join('\n');
+write('client.js',read('client.js').replace(/const VERSION='[\d.]+';/,"const VERSION='"+version+"';"));
 const panel=read('panel.js').replace(/(<div class="sub">)v[\d.]+( · L2W<\/div>)/,(_,a,b)=>a+'v'+version+b);
 write('panel.js',panel);
 const body=['core.js','client.js','panel.js'].map(f=>read(f).trimEnd()).join('\n;\n');

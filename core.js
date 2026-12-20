@@ -18,7 +18,7 @@
     vitalize: {id:1020,name:'Vitalize',mp:144,power:780,heal:780,time:3129,ore:0},
     prayer: {id:1307,name:'Prayer',mp:272,power:0,heal:0,time:2503,ore:0,group:true}
   });
-  const DEFAULTS = Object.freeze({ start: 78, startMax:90, finish: 95, finishMax:100, emergency: 50, emergencyMax:65, restoreDeficit: 30, restoreDeficitMax:40,
+  const DEFAULTS = Object.freeze({ start: 78, startMax:90, finish: 95, finishMax:100, emergency: 40, emergencyMax:40, restoreDeficit: 30, restoreDeficitMax:40,
     groupStart: 78, groupStartMax:90, groupMin: 2, balanceCritical: 30, balanceSafe: 45, beneCritical: 25,
     potionMp: 60, potionMpMax:70, singleRange: 600, groupRange: 740,
     skills: Object.freeze(Object.fromEntries(Object.keys(SKILLS).map(k => [k,true]))), potion: true, followLeader: false, attackAlert: false, oathReturn: false, resourceAlert: false, diagnosticLog: false });
@@ -39,7 +39,7 @@
     normalize('finish');
     normalize('start',c.finish);
     normalize('groupStart',c.finish);
-    normalize('emergency',c.start);
+    normalize('emergency',Math.min(40,c.start));
     normalize('potionMp');
     c.groupMin = Math.round(clamp(c.groupMin,2,9));
     c.restoreDeficit = clamp(c.restoreDeficit, 30, 99);
@@ -77,7 +77,17 @@
     }
     return next;
   }
-  function choose(s, active, c, blocked = new Set(), settling = new Set()) {
+  // Emergency is latched per living patient, not per group or cast.
+  function updateEmergency(group, previous, c, active) {
+    const next = new Set();
+    for (const p of group) {
+      if (!alive(p) || !active.has(p.id)) continue;
+      const h = pct(p.hp,p.maxHp);
+      if (h < c.finish && (previous.has(p.id) || h <= Math.min(40,c.emergency))) next.add(p.id);
+    }
+    return next;
+  }
+  function choose(s, active, c, blocked = new Set(), settling = new Set(), emergencyCare = updateEmergency(s?.group??[],new Set(),c,active)) {
     if (!s || !alive(s.self)) return null;
     const group = s.group.filter(alive);
     const hpct = p => pct(p.hp,p.maxHp);
@@ -88,7 +98,9 @@
     const groupReady = groupAll.every(p=>!settling.has(p.id));
     const groupCare = groupAll.filter(p=>need(p) || hpct(p)<=c.groupStart);
     const massCare = groupAll.filter(p=>!settling.has(p.id)&&(hpct(p)<=c.groupStart || (c.groupContinuing===true && need(p))));
-    const urgent = p => hpct(p) <= c.emergency;
+    const urgent = p => emergencyCare.has(p.id);
+    const time = k => Math.max(1,s.skills[k]?.time ?? SKILLS[k].time);
+    const projected = (p,k) => p.hp-(p.lossRate||0)*time(k)/1000;
     const ranked = [...single].sort((a,b)=>hpct(a)-hpct(b) || (b.lossRate||0)-(a.lossRate||0) || Number(b.self)-Number(a.self));
     const data = k => s.skills[k];
     const ready = (k,p) => {
@@ -97,10 +109,10 @@
     };
     const action = (k,p,reason, targets = []) => ({ type:'heal', key:k, skillId:SKILLS[k].id, targetId:p?.id ?? null,
       reason, affected:p ? [p.id] : targets.map(t=>t.id) });
-    const time = k => Math.max(1,data(k)?.time ?? SKILLS[k].time);
+
     // Benediction has priority over a potion only in a genuine group emergency.
     if (groupAll.length >= 2 && groupCare.some(p=>!settling.has(p.id)&&hpct(p)<=c.beneCritical) &&
-      pct(s.self.mp,s.self.maxMp)<25 && ready('bene'))
+      pct(s.self.mp,s.self.maxMp)<25 && ready('bene') && groupCare.filter(p=>hpct(p)<=c.beneCritical).every(p=>projected(p,'bene')>0))
       return action('bene',null,'Критическая ситуация в группе, MP < 25%',groupAll);
     // Balance is not a net heal; predict the resulting weighted percentage for every affected member.
     const weakest = [...groupAll].sort((a,b)=>hpct(a)-hpct(b))[0];
@@ -115,22 +127,24 @@
       const currentProjected = p => hpct(p) - (p.lossRate||0)*time('balance')/1000/p.maxHp*100;
       const safe = average >= c.balanceSafe && average > hpct(weakest) &&
         projected(weakest)>currentProjected(weakest) &&
-        groupAll.every(p=>projected(p)>=c.balanceCritical);
+        groupAll.every(p=>projected(p)>=c.balanceCritical && currentProjected(p)>0);
       if (safe) return action('balance',null,`Выравнивание HP до ≈${Math.round(average)}%`,groupAll);
     }
-    // A single severely injured member needs the fast Battle Heal even
-    // if ordinary wounds elsewhere meet the group threshold. If several
-    // members are severely injured, prefer the available group heal.
-    const emergency = ranked.find(p=>need(p)&&urgent(p));
+    // One emergency patient takes precedence over routine group healing.
+    // If several are currently below 40%, mass heal may help all of them,
+    // unless its cast is predicted to be too slow to save a reachable patient.
+    const emergencies = ranked.filter(p=>need(p)&&urgent(p)).sort((a,b)=>
+      Number(projected(a,'group')>0)-Number(projected(b,'group')>0)||hpct(a)-hpct(b));
+    const emergency = emergencies.find(p=>ready('battle',p));
     const severe = groupAll.filter(p=>need(p)&&!settling.has(p.id)&&hpct(p)<=40);
-    if(emergency&&hpct(emergency)<=40&&severe.length===1&&ready('battle',emergency))
-      return action('battle',emergency,'Экстренный быстрый хил: HP ≤ 40%');
+    if(emergency && (severe.length<2 || projected(emergency,'group')<=0 || !ready('group')))
+      return action('battle',emergency,'Экстренное лечение до целевого HP');
     if (massCare.length>=c.groupMin && ready('group'))
       return action('group',null,`Массовый хил · ${massCare.length} раненых`,groupAll);
     const groupOnlyCritical=groupAll.some(p=>need(p)&&!settling.has(p.id)&&!inRange(p,c.singleRange)&&hpct(p)<30);
     if(groupOnlyCritical&&(!emergency||hpct(emergency)>=30)&&ready('group'))
       return action('group',null,'Экстренный массовый хил: цель вне одиночного радиуса',groupAll);
-    if (emergency && ready('battle',emergency)) return action('battle',emergency,'Критически низкое HP');
+    if (emergency) return action('battle',emergency,'Экстренное лечение до целевого HP');
     if (groupOnlyCritical&&ready('group')) return action('group',null,'Экстренный массовый хил: цель вне одиночного радиуса',groupAll);
     for (const p of ranked.filter(need)) {
       const restore = Math.min(deficit(p),p.maxHp*0.30);
@@ -141,7 +155,6 @@
         return action('restore',p,'Выгодное процентное восстановление');
       if (urgent(p) && ready('battle',p)) return action('battle',p,'Критически низкое HP');
       if (ready('major',p)) return action('major',p,'Долечивание до целевого HP');
-      if (ready('battle',p)) return action('battle',p,'Major Heal недоступен');
       // Restore fallback also works if ore or normal heals are not available.
       if (p.hp-(p.lossRate||0)*time('restore')/1000>p.maxHp*0.1 && deficit(p)>=p.maxHp*c.restoreDeficit/100 && ready('restore',p))
         return action('restore',p,'Обычные хилы недоступны');
@@ -203,14 +216,14 @@
       }
     }
   }
-  function chooseAction(s,active,c,blocked,settling,effects,t,prayerDue){
+  function chooseAction(s,active,c,blocked,settling,effects,t,prayerDue,emergencyCare=updateEmergency(s?.group??[],new Set(),c,active)){
     if(!alive(s?.self))return null;
     if(s.self.magicBlocked||effects.for(s.self).some(e=>direct(e.category)||e.category==='paralysis'))return null;
     const ranked=s.group.filter(p=>inRange(p,c.singleRange)&&!settling.has(p.id)).sort((a,b)=>pct(a.hp,a.maxHp)-pct(b.hp,b.maxHp));
     const ready=(k,p)=>c.skills[k]&&s.skills[k]?.ready===true&&s.self.mp>=s.skills[k].mp&&s.ore>=SKILLS[k].ore&&(SKILLS[k].water||0)<=(s.holyWater??0)&&!blocked.has(k+':*')&&(!p||(!blocked.has(k+':'+p.id)&&!blocked.has('target:'+p.id)));
     const care=new Set(active);
     for(const id of effects.stabilize)care.add(id);
-    const normal=choose(s,care,c,blocked,settling);
+    const normal=choose(s,care,c,blocked,settling,emergencyCare);
     const critical=p=>pct(p.hp,p.maxHp)<30||effects.stabilize.has(p.id);
     // Keep critical group actions first; stabilized patients get their cure
     // before ordinary follow-up, including Battle Heal above 50%.
@@ -246,5 +259,5 @@
     return c.potion && alive(s?.self) && s.self.maxMp>0 && pct(s.self.mp,s.self.maxMp)<=c.potionMp &&
       s.potions>0 && s.potionCooldown===0;
   }
-  return {ITEMS,SKILLS,DEFAULTS,RANGE_KEYS,config,sampleThreshold,cycleConfig,pct,alive,inRange,updateActive,choose,potionNeeded,classify,Effects,chooseAction,CATEGORIES};
+  return {ITEMS,SKILLS,DEFAULTS,RANGE_KEYS,config,sampleThreshold,cycleConfig,pct,alive,inRange,updateActive,updateEmergency,choose,potionNeeded,classify,Effects,chooseAction,CATEGORIES};
 });
