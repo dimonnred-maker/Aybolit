@@ -70,7 +70,7 @@ PASS 0.1.8 optional features are off by default and persisted strictly as boolea
 PASS Follow resumes after manual movement and healing, stops at 300, restarts above 350
 PASS Follow defers to Prayer, healing and healing cast; native movement is not stopped during spells
 PASS Follow off, dry run, outside party, self leader, invisible leader and teleport loading have no start commands
-PASS Leader change suspends without switching; new checkbox cycle starts new leader only explicitly
+PASS Selected tank change stops old Follow and starts the next selected tank
 PASS Teleport generation invalidates Follow ownership; no automatic recovery or movement after teleport
 PASS Follow disable while a spell is casting stops only after gauge clears, exactly once
 PASS Stopping Aybolit mid-cast queues one cancellation; no commands until safe cast boundary
@@ -90,7 +90,7 @@ PASS Oath skip if Follow stop not confirmed; no repeat or unsafe cast
 PASS Oath skip for cooldown, unknown skill, combat, mana, movement; no delayed retry
 PASS Oath ignores dry, off, nonleader, other skill, changed party and teleport generation
 PASS Oath toggle off cancels pending, but never interrupts own already started cast
-PASS Real Oath observer only accepts current party leader and exact skill, preserves original semantics
+PASS Real Oath observer only accepts party members and exact skill, preserves original semantics
 PASS Major Group Heal beats ordinary Battle Heal for multiple hurt members
 PASS Silence known ID survives dictionary omission; cure before noncritical battle
 PASS Resource alerts independent, party only, repeat no faster than 60 seconds
@@ -131,10 +131,17 @@ PASS Emergency latch is cleared on death, departure or finish; not shared among 
 PASS Forecast avoids group and Balance if too slow for a critical patient
 PASS Optional state hooks wake only on changed local values, preserve native methods and restore latest property values
 PASS State observer is optional, read-only field untouched, stop removes handlers
+PASS A matching native cast can finish without STOP; a stale correlated gauge is ignored only with live idle evidence
+PASS Native cast unrelated gauge and busy actor are never bypassed; late stop reference ignored
+PASS Critical settling patient does not lose turn to ordinary single heal
+PASS No selected tank means no following or oath, ordinary healing remains active
+PASS Oath follows selected tank, not party leader
 
-133 checks passed
+138 checks passed
 Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.
-PASS actual 0.1.18 payload: SHA-256 and 0.1.17 -> 0.1.18 startup update
+PASS actual 0.1.19 payload: SHA-256 and 0.1.18 -> 0.1.19 startup update
 PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures
 PASS separate settings view, main-screen collapsed diagnostics, static reference, navigation while running, saved settings and safe reload (DOM mock)
 PASS diagnostic history, selection and actual JSON download (DOM mock)
+
+NOT RUN: tests/browser.js — Chromium executable not installed; no live game test.

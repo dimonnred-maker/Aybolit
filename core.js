@@ -146,6 +146,10 @@
       return action('group',null,'Экстренный массовый хил: цель вне одиночного радиуса',groupAll);
     if (emergency) return action('battle',emergency,'Экстренное лечение до целевого HP');
     if (groupOnlyCritical&&ready('group')) return action('group',null,'Экстренный массовый хил: цель вне одиночного радиуса',groupAll);
+    // A critical patient awaiting the HP packet must not lose their turn
+    // to ordinary single-target healing. Other urgent/mass actions above
+    // remain eligible, and the controller bounds the wait.
+    if(groupAll.some(p=>need(p)&&urgent(p)&&settling.has(p.id)&&hpct(p)<=40))return null;
     for (const p of ranked.filter(need)) {
       const restore = Math.min(deficit(p),p.maxHp*0.30);
       const enoughTime = p.hp - (p.lossRate||0)*time('restore')/1000 > p.maxHp*c.emergency/100;

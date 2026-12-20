@@ -1,4 +1,4 @@
-/* Aybolit payload 0.1.18 */
+/* Aybolit payload 0.1.19 */
 /* Aybolit v0.1 — deterministic healing policy; no DOM or game calls. */
 (function (root, factory) {
   const api = factory();
@@ -147,6 +147,10 @@
       return action('group',null,'Экстренный массовый хил: цель вне одиночного радиуса',groupAll);
     if (emergency) return action('battle',emergency,'Экстренное лечение до целевого HP');
     if (groupOnlyCritical&&ready('group')) return action('group',null,'Экстренный массовый хил: цель вне одиночного радиуса',groupAll);
+    // A critical patient awaiting the HP packet must not lose their turn
+    // to ordinary single-target healing. Other urgent/mass actions above
+    // remain eligible, and the controller bounds the wait.
+    if(groupAll.some(p=>need(p)&&urgent(p)&&settling.has(p.id)&&hpct(p)<=40))return null;
     for (const p of ranked.filter(need)) {
       const restore = Math.min(deficit(p),p.maxHp*0.30);
       const enoughTime = p.hp - (p.lossRate||0)*time('restore')/1000 > p.maxHp*c.emergency/100;
@@ -324,7 +328,7 @@
   }
   const OATH_ID=49807, OATH_DELAY=5000, OATH_STOP_WAIT=1800;
   const ATTACK_MESSAGE='=====МЕНЯ БЬЮТ=====';
-  const VERSION='0.1.18';
+  const VERSION='0.1.19';
   const START_MESSAGE='=====Бот "Айболит" версия '+VERSION+' активирован=====';
   const STOP_MESSAGE='=====Бот "Айболит" выключен=====';
   const ALERT_INTERVAL=10000, ALERT_MAX_AGE=1000, FOLLOW_STOP_TIMEOUT=30000;
@@ -375,8 +379,8 @@
     if(selection.tank)return 'Основной танк: '+selection.tank.name;
     return {ambiguous:'Несколько танков — укажи ник',invalid:'Ник не совпадает с танком в группе',none:'Танк не найден',unknown:'Ожидаем данные ролей группы'}[selection.status]??'Ожидаем данные ролей группы';
   }
-  function followState(n,me){
-    const leaderId=n.community?.partyLeaderId, self=n.actors?.objects?.get?.(me.objectId);
+  function followState(n,me,leaderId){
+    const self=n.actors?.objects?.get?.(me.objectId);
     const leader=n.actors?.objects?.get?.(leaderId), member=n.community?.partyMembers?.get?.(leaderId);
     const state=self?.actor?.movementComponent?.actorState;
     const pos=n.deps?.render?.player?.position;
@@ -395,7 +399,7 @@
       const game=this.getGame(), network=game?.manNetwork;
       return {game,network,character:network?.actors?.userInfo?.objectId};
     }
-    capture() {
+    capture(tankName='') {
       const g = this.getGame(), n=g?.manNetwork, u=g?.manGUI, me=n?.actors?.userInfo;
       if (!n?.actors?.inWorld || !me?.objectId || !(n.community?.partyMembers instanceof Map) ||
           !(n.items?.inventory instanceof Map) || !(n.items?.sharedItemReuse instanceof Map) || !(n.items?.skills instanceof Map) ||
@@ -463,7 +467,10 @@
         inCombat:me.isInCombat!==false,mp:finite(oathInfo?.mpConsume)?oathInfo.mpConsume:0};
       const inv=n.items.inventory, pot=[...inv.values()].find(i=>i.itemId===ITEMS.mana && i.count>0);
       const pc=n.items.sharedItemReuse.get(ITEMS.mana);
-      return {game:g,network:n, self:group[0],group,skills,oath,tankRoster:readPartyTanks(n,me.objectId),inParty:inParty(n,me.objectId),follow:followState(n,me),cast,castStart:gauge?.startedAt??null,target:n.getTargetId(),
+      const tankRoster=readPartyTanks(n,me.objectId), tankId=resolveMainTank(tankRoster,tankName).tank?.id;
+      const selfActor=n.actors.objects?.get?.(me.objectId);
+      const nativeIdle=selfActor?.objectId===me.objectId&&selfActor.isRemoved===false&&selfActor.skill===null&&selfActor.pendingSkill===null;
+      return {game:g,network:n, self:group[0],group,skills,oath,tankRoster,tankName,inParty:inParty(n,me.objectId),follow:followState(n,me,tankId),cast,castStart:gauge?.startedAt??null,nativeIdle,target:n.getTargetId(),
         castSpd:me.castSpd, shots:blessedShotState(n,strings), ore:itemCount(inv,ITEMS.ore), potions:itemCount(inv,ITEMS.mana), holyWater:itemCount(inv,ITEMS.holyWater),
         potionObjectId:pot?.objectId??null,potionCooldown:itemCooldown(n.items.sharedItemReuse,ITEMS.mana,this.now()),potionReceived:pc?.receivedAt??null};
     }
@@ -474,7 +481,7 @@
       // Exactly the two native clicks confirmed in the live client.
       const n=s.network, current=this.identity(), me=n.actors?.userInfo;
       if(current.network!==n||current.character!==s.self.id||!n.actors.inWorld||!me||me.curHp<=0||me.isAlikeDead||me.isDead)return false;
-      const f=followState(n,me);
+      const f=followState(n,me,resolveMainTank(readPartyTanks(n,me.objectId),s.tankName).tank?.id);
       if(!inParty(n,me.objectId)||f.teleporting||f.generation!==s.follow.generation||f.leaderId!==id||!f.leaderAvailable||!f.positionValid||f.locomotion||f.desiredActor)return false;
       n.requestPartyMemberAction(id,false,false);
       n.requestPartyMemberAction(id,false,false);
@@ -483,7 +490,7 @@
     cancelFollow(s,id) {
       const n=s.network, current=this.identity(), me=n.actors?.userInfo;
       if(current.network!==n||current.character!==s.self.id||!n.actors.inWorld||!me||me.curHp<=0||me.isAlikeDead||me.isDead)return false;
-      const f=followState(n,me);
+      const f=followState(n,me,id);
       if(f.teleporting||f.generation!==s.follow.generation||!f.positionValid)return false;
       const previous=n.actors.objects?.get?.(id)?.actor;
       // Do not interrupt a different manually selected follow or ground movement.
@@ -499,19 +506,23 @@
       const combat=n?.combat;
       if(typeof combat?.startServerSkill!=='function'||typeof combat.stopSkill!=='function')return null;
       const clean=[];
-      const emit=(type,id,skill,targetId,seconds,transient)=>{
+      const emit=(type,id,skill,targetId,seconds,transient,castRef)=>{
         const me=n.actors?.userInfo;
         if(!n.actors?.inWorld||!me||id!==me.objectId||me.curHp<=0||me.isDead||me.isAlikeDead)return;
         if(type==='start'&&(transient||!Object.values(SKILLS).some(d=>d.id===skill)||!finite(seconds)||seconds<0||seconds>60))return;
-        notify({type,skill,targetId,duration:seconds*1000});
+        notify({type,skill,targetId,duration:seconds*1000,castRef});
       };
       try{
         for(const [key,extract] of [
-          ['startServerSkill',a=>emit('start',a[0]?.objectId,a[2],a[1],a[4],a[6])],
-          ['stopSkill',a=>emit('stop',a[0])]
+          ['startServerSkill',a=>emit('start',a[0]?.objectId,a[2],a[1],a[4],a[6],a[0]?.skill)],
+          ['stopSkill',(a,before)=>{if(before===null)return;emit('stop',a[0],before?.id,undefined,undefined,undefined,before);}]
         ]){
           const original=combat[key],own=Object.getOwnPropertyDescriptor(combat,key);
-          const wrapper=function(...args){const result=original.apply(this,args);try{extract(args);}catch{}return result;};
+          const wrapper=function(...args){
+            const actor=key==='stopSkill'?n.actors?.objects?.get?.(args[0]):undefined;
+            const before=actor?.skill??actor?.pendingSkill??(actor?.skill===null&&actor?.pendingSkill===null?null:undefined);
+            const result=original.apply(this,args);try{extract(args,before);}catch{}return result;
+          };
           combat[key]=wrapper;
           if(combat[key]!==wrapper)throw Error('hook unavailable');
           clean.push(()=>{if(combat[key]===wrapper){if(own)Object.defineProperty(combat,key,own);else delete combat[key];}});
@@ -571,7 +582,7 @@
       const emit=(type,id,skill,duration,stamp)=>{
         const me=n.actors?.userInfo;
         if(!n.actors?.inWorld||!me||me.curHp<=0||me.isDead||me.isAlikeDead||
-           id===me.objectId||id!==n.community?.partyLeaderId||!n.community?.partyMembers?.has(id))return;
+           id===me.objectId||!n.community?.partyMembers?.has(id))return;
         if(type==='start'&&skill!==OATH_ID)return;
         notify({type,id,skill,duration,stamp,generation:n.actors.teleportGeneration??null});
       };
@@ -824,10 +835,20 @@
       this.emergencyCare=C.updateEmergency(s.group,this.emergencyCare,this.config,this.active);
       if(this.active.size)this.cycleHadCare=true;
     }
+    capture(){
+      const s=this.adapter.capture(this.tankName);
+      if(!s)return s;
+      if(this.staleGauge!==null&&this.staleGauge!==undefined){
+        if(s.castStart!==this.staleGauge||s.cast===0)this.staleGauge=null;
+        else if(s.nativeIdle===true)s.cast=0;
+      }
+      return s;
+    }
     start(dry=false,autoTimer=true) {
       if (this.running) return true;
+      this.staleGauge=null;
       let s;
-      try { s=this.adapter.capture(); } catch(e) { this.status='Ошибка чтения клиента';this.log(String(e));return false; }
+      try { s=this.capture(); } catch(e) { this.status='Ошибка чтения клиента';this.log(String(e));return false; }
       if (!s || !C.alive(s.self)) { this.status='Войди живым персонажем в игру';return false; }
       if (!Object.values(s.skills).some(d=>d.level>0)) { this.status='Лечащие скиллы не найдены';return false; }
       if(this.settings.followLeader||dry)this.clearFollowStop();
@@ -842,15 +863,22 @@
       this.log(dry?'Симуляция: команды не отправляются':'Лечение включено');
       this.status=dry?'Симуляция':'Активен';
       this.lastTick=null;this.tickGap=null;this.syncSkillHook();this.syncStateHook();this.syncHitHook();this.syncOathHook();
-      if(autoTimer)this.timer=setInterval(()=>this.tick(),POLL);
+      if(autoTimer){
+        this.timer=setInterval(()=>this.tick(),POLL);
+        this.resumeWake=()=>this.queueWake();
+        globalThis.document?.addEventListener?.('visibilitychange',this.resumeWake);
+        globalThis.document?.addEventListener?.('resume',this.resumeWake);
+        globalThis.addEventListener?.('pageshow',this.resumeWake);
+      }
       return true;
     }
     stop(reason='Остановлен') {
       const wasRunning=this.running;
       clearInterval(this.timer);this.timer=null;this.running=false;this.tankName='';this.tankAlertSent=false;this.tankConfirmedId=null;this.tankConfirmNext=-Infinity;
+      globalThis.document?.removeEventListener?.('visibilitychange',this.resumeWake);globalThis.document?.removeEventListener?.('resume',this.resumeWake);globalThis.removeEventListener?.('pageshow',this.resumeWake);this.resumeWake=null;
       this.detachHitHook();this.detachOathHook();this.detachSkillHook();this.detachStateHook();this.oathCast=null;
       if(wasRunning&&!this.dry)try{
-        const s=this.adapter.capture();
+        const s=this.capture();
         if(s&&s.network===this.network&&s.game===this.game&&s.self.id===this.character&&s.inParty&&this.adapter.sendPartyAlert?.(s,STOP_MESSAGE))this.log('Чат группы: '+STOP_MESSAGE);
       }catch{this.log('Оповещение об остановке: чат недоступен');}
       if(wasRunning&&!this.dry)this.requestFollowStop();
@@ -894,9 +922,9 @@
         const t=this.now();
         if(e.type==='start'){
           if(q.nativeStart||e.skill!==q.action.skillId||q.action.targetId!==null&&e.targetId!==q.action.targetId)return;
-          q.nativeStart={at:t,duration:e.duration};
+          q.nativeStart={at:t,duration:e.duration,castRef:e.castRef};
         }else if(e.type==='stop'){
-          if(!q.nativeStart||q.nativeStop!==undefined)return;
+          if(!q.nativeStart||q.nativeStop!==undefined||e.skill!==undefined&&e.skill!==q.action.skillId||e.castRef&&q.nativeStart.castRef&&e.castRef!==q.nativeStart.castRef)return;
           q.nativeStop=t;
         }else return;
         if(this.journal.active)this.journal.add('native-cast',{event:e.type,key:q.action.key,skillId:q.action.skillId,targetId:q.action.targetId,duration:e.type==='start'?e.duration:null});
@@ -923,6 +951,9 @@
             return;
           }
           if(e.type!=='start'||e.skill!==OATH_ID||e.id===this.character||this.oathCast)return;
+          // Resolve the current selected tank, not the party leader.
+          const f=this.capture()?.follow;
+          if(!f?.leaderAvailable||f.leaderId!==e.id||f.teleporting||f.generation!==e.generation)return;
           if(this.oathSeen?.id===e.id&&this.oathSeen.generation===e.generation&&
              (e.stamp!=null?this.oathSeen.stamp===e.stamp:t-this.oathSeen.at<OATH_DELAY))return;
           if(!finite(e.duration)||e.duration*1000<=OATH_DELAY)return;
@@ -1018,7 +1049,7 @@
     }
     drainFollowStop(snapshot){
       const q=this.followStop;if(!q)return;
-      let s;try{s=snapshot??this.adapter.capture();}catch{this.clearFollowStop();return;}
+      let s;try{s=snapshot??this.capture();}catch{this.clearFollowStop();return;}
       const t=this.now();
       // Never send a movement command in a different character/zone or while
       // loading. A pending stop is deliberately not restored after teleport.
@@ -1043,10 +1074,8 @@
       }
       if(r.id!==null&&(!s.inParty||f.leaderId!==r.id)){
         this.requestFollowStop(false);
-        // Leader switching is deliberately not implemented. Re-enable the
-        // checkbox or restart the plugin to explicitly start a new session.
-        this.followRun={id:r.id,generation:r.generation,owned:false,requested:true,suspended:true};
-        this.log('Follow: приостановлен (лидер изменился)');return;
+        this.followRun={id:null,generation:r.generation,owned:false,requested:false,suspended:false};
+        this.log('Follow: основной танк изменился');return;
       }
       if(r.id===null&&s.inParty&&f.leaderId!==s.self.id&&f.leaderId>0)r.id=f.leaderId;
     }
@@ -1067,7 +1096,7 @@
       if(f.locomotion||f.desiredActor||f.distance<=350||t<(r.nextAttempt??0))return false;
       r.nextAttempt=t+1800;
       try{
-        if(this.adapter.startFollow?.(s,r.id)){r.owned=true;this.log('Follow: за лидером группы');return true;}
+        if(this.adapter.startFollow?.(s,r.id)){r.owned=true;this.log('Follow: за основным танком');return true;}
       }catch{this.log('Follow: команда не отправлена');}
       return false;
     }
@@ -1116,7 +1145,7 @@
       try { this.step(); } catch(e) { if(this.journal.active)this.journal.add('error',{name:String(e?.name??'Error'),message:String(e?.message??e).replace(/https?:\/\/[^\s]+/g,'[url]').slice(0,500)});this.stop('Остановлен: ошибка клиента'); }
     }
     step() {
-      const t=this.now(), s=this.adapter.capture();
+      const t=this.now(), s=this.capture();
       this.tickGap=this.lastTick===null?null:t-this.lastTick;this.lastTick=t;
       if(!s){
         const id=this.adapter.identity?.();
@@ -1180,12 +1209,12 @@
           // Situation changed while waiting; recompute, not a stale queued cast.
         }else if(t>=q.until)this.fail(q.action,'Цель не подтвердилась');
         else {const urgent=choose();const patient=s.group.find(p=>p.id===urgent?.targetId);
-          if(urgent&&(urgent.targetId===null||urgent.targetId!==q.action.targetId&&patient&&C.pct(patient.hp,patient.maxHp)<=40)){this.pending=null;this.blocked.set('target:'+q.action.targetId,t+RETRY_TIMEOUT);this.log('Пересмотр цели: срочное действие');}
+          if(urgent&&(urgent.targetId===null||urgent.targetId!==q.action.targetId&&patient&&C.pct(patient.hp,patient.maxHp)<=40)){this.pending=null;this.log('Пересмотр цели: срочное действие');}
           else {this.status='Выбор цели';return;}}
       } else if(q?.phase==='start'){
         if(q.nativeStart){
           this.beginNativeCast(q,s,t);
-          if(s.cast>0||q.nativeStop===undefined&&t<q.expectedEnd){return;}
+          if(this.nativeCastBusy(s,q,t))return;
           this.completeNativeCast(s,q,t);
         } else if(s.cast>0 && s.castStart!==q.gaugeBefore){if(q.action.key==='group'){this.groupContinuing=true;this.config.groupContinuing=true;}q.phase='casting';this.cureNotice(q,s);this.log('Каст начат: '+SKILLS[q.action.key].name);q.expectedEnd=t+s.cast;q.until=t+Math.max(30000,s.cast+5000);q.baseline=this.baseline(s,q.action);this.status=`Каст: ${SKILLS[q.action.key].name}`;return;}
         else {const state=s.skills[q.action.key];
@@ -1194,9 +1223,13 @@
         else if(t>=q.until){this.fail(q.action,`Нет начала каста: ${SKILLS[q.action.key].name}`);}
         else {this.status=`Ожидаем начало: ${SKILLS[q.action.key].name}`;return;}}
       } else if(q?.phase==='casting'){
-        if(s.cast>0){if(t>=q.until){this.stop('Остановлен: индикатор каста завис');return;}
-          q.expectedEnd=Math.max(q.expectedEnd,t+s.cast);q.baseline=this.baseline(s,q.action);this.status=`Каст: ${SKILLS[q.action.key].name}`;return;}
-        if(q.nativeStart){if(q.nativeStop===undefined&&t<q.expectedEnd)return;this.completeNativeCast(s,q,t);}
+        if(q.nativeStart){
+          if(this.nativeCastBusy(s,q,t))return;
+          this.completeNativeCast(s,q,t);
+        }
+        else if(s.cast>0){
+          if(t>=q.until){this.status='Ожидаем актуальный индикатор каста';return;}
+          q.baseline=this.baseline(s,q.action);this.status=`Каст: ${SKILLS[q.action.key].name}`;return;}
         else if(['cleanse','purify','vitalize','prayer'].includes(q.action.key)&&t+150<q.expectedEnd)
           this.fail(q.action,'Каст прерван: '+SKILLS[q.action.key].name);
         else this.finish(s,q,t);
@@ -1215,7 +1248,7 @@
         // Item reuse/inventory acknowledgement is tracked separately. A usable
         // heal must not wait for that packet (sendHeal rechecks the live gauge).
       }
-      if(!a){if(this.maybeFollow(s)){this.status='Follow: за лидером группы';return;}
+      if(!a){if(this.maybeFollow(s)){this.status='Follow: за основным танком';return;}
         this.status=s.self.magicBlocked||this.effects.for(s.self).some(e=>['silence','doom','fear','paralysis'].includes(e.category))?'Магия недоступна: дебаф':this.settling.size?'Уточняем результат лечения':this.active.size?'Ожидание доступного хила':'Группа здорова';return;}
       if(a.targetId!==null && s.target!==a.targetId){
         this.pending={phase:'target',action:a,until:t+TARGET_TIMEOUT};this.log('Выбор цели: '+a.targetId);this.adapter.select(s,a.targetId);this.status='Выбор цели';return;
@@ -1247,15 +1280,21 @@
     baseline(s,a){return new Map(s.group.filter(p=>a.affected.includes(p.id)).map(p=>[p.id,p.hp]));}
     sendHeal(s,a,t){
       // Re-read positions and the entire healing decision immediately before sending.
-      const fresh=this.adapter.capture();
+      const fresh=this.capture();
       if(!fresh || fresh.game!==this.game || fresh.network!==this.network || fresh.self.id!==this.character || !C.alive(fresh.self))return;
-      if(fresh.cast!==0 || !fresh.skills[a.key]?.ready || (a.targetId!==null&&fresh.target!==a.targetId))return;
+      if(fresh.cast!==0)return;
       for(const p of fresh.group)p.lossRate=this.loss.get(p.id)?.rate??p.lossRate??0;
       this.refreshActive(fresh);
       this.effects.update(fresh.group);
       const current=C.chooseAction(fresh,this.active,this.config,new Set(this.blocked.keys()),new Set(this.settling.keys()),this.effects,t,this.prayerDue,this.emergencyCare);
-      if(!current || current.key!==a.key || current.targetId!==a.targetId)return;
+      if(!current)return;
+      if(current.key!==a.key||current.targetId!==a.targetId){
+        if(this.journal.active)this.journal.add('decision-recheck',{previous:a.key,previousTarget:a.targetId,key:current.key,targetId:current.targetId});
+      }
       s=fresh;a=current;
+      if(a.targetId!==null&&s.target!==a.targetId){
+        this.pending={phase:'target',action:a,until:t+TARGET_TIMEOUT};this.adapter.select(s,a.targetId);this.status='Выбор цели';return;
+      }
       this.maintainShots(s,t);
       for(const id of a.affected){const p=s.group.find(p=>p.id===id);if(C.alive(p)&&C.pct(p.hp,p.maxHp)<this.config.finish&&(this.active.has(id)||C.pct(p.hp,p.maxHp)<=this.config.groupStart||a.key==='balance'||a.key==='bene'))this.active.add(id);}
       if(this.active.size)this.cycleHadCare=true;
@@ -1270,9 +1309,26 @@
       this.cureNotice(q,s);
       if(q.action.key==='group'){this.groupContinuing=true;this.config.groupContinuing=true;}
       q.phase='casting';q.expectedEnd=q.nativeStart.at+q.nativeStart.duration;
-      if(s.cast>0){q.expectedEnd=Math.max(q.expectedEnd,t+s.cast);q.baseline=this.baseline(s,q.action);}
+      if(s.cast>0){if(s.castStart!==q.gaugeBefore)q.gaugeStarted=s.castStart;q.baseline=this.baseline(s,q.action);}
       q.until=t+Math.max(30000,s.cast+5000);this.status=`Каст: ${SKILLS[q.action.key].name}`;
       this.log('Каст начат (событие клиента): '+SKILLS[q.action.key].name);
+    }
+    nativeCastBusy(s,q,t){
+      if(s.cast>0){
+        if(q.gaugeStarted===undefined&&s.castStart!==q.gaugeBefore)q.gaugeStarted=s.castStart;
+        // A stale gauge alone cannot block a confirmed spell forever. Only
+        // ignore the exact correlated gauge when the live own actor is idle.
+        if(t>=q.expectedEnd+150&&s.nativeIdle===true&&q.gaugeStarted!=null&&s.castStart===q.gaugeStarted){
+          this.staleGauge=s.castStart;s.cast=0;
+          if(this.journal.active)this.journal.add('cast-gauge-stale',{key:q.action.key,targetId:q.action.targetId});
+        }else{
+          if(t>=q.until)this.status='Ожидаем актуальный индикатор каста';
+          else this.status=`Каст: ${SKILLS[q.action.key].name}`;
+          return true;
+        }
+      }
+      if(q.nativeStop===undefined&&t<q.expectedEnd)return true;
+      return false;
     }
     completeNativeCast(s,q,t){
       if(q.nativeStop!==undefined&&q.nativeStop+150<q.nativeStart.at+q.nativeStart.duration){
@@ -1292,12 +1348,12 @@
         const balance=q.action.key==='balance';
         if(balance && p.hp<hp && C.pct(p.hp,p.maxHp)<this.config.finish)this.active.add(id);
         if(Math.abs(p.hp-hp)<minChange && (balance || C.pct(p.hp,p.maxHp)<this.config.finish))
-          this.settling.set(id,{hp,until:t+(q.action.key==='battle'&&this.emergencyCare.has(id)&&C.pct(p.hp,p.maxHp)<=40?EMERGENCY_HP_TIMEOUT:HP_TIMEOUT),minChange,balance});
+          this.settling.set(id,{hp,until:t+(this.emergencyCare.has(id)&&C.pct(p.hp,p.maxHp)<=40?EMERGENCY_HP_TIMEOUT:HP_TIMEOUT),minChange,balance});
       }
       this.log(`${SKILLS[q.action.key].name}: индикатор завершён`);
       if(this.journal.active)this.journal.add('cast-result',{key:q.action.key,targetId:q.action.targetId,outcome:'cast-indicator-ended',elapsedMs:t-(q.requestedAt??t),native:!!q.nativeStart});
     }
-    peek(){try{return this.adapter.capture();}catch{return null;}}
+    peek(){try{return this.capture();}catch{return null;}}
   }
   return {Adapter,Controller,Journal,itemCount,itemCooldown,distance,blessedShotState,shotStatus,readPartyTanks,resolveMainTank,tankStatus,POLL};
 });
@@ -1337,7 +1393,7 @@
     .actions{display:flex;margin:9px 0}.actions button{width:100%}.actions button{border-radius:7px;padding:8px 6px;font-weight:750;border:1px solid #51685b;background:#2c3b32}.actions .start{background:#70d69b;border-color:#70d69b;color:#10271b}.actions .stop{background:#a54141;border-color:#b85757;color:#fff}
     .quiet{color:#9eaea3;font-size:11px}
     details{border-top:1px solid #324339;margin-top:10px;padding-top:8px}summary{cursor:pointer;color:#cce0d1;font-weight:650;user-select:none}.settings{padding-top:7px;display:grid;gap:6px}.setting{display:flex;justify-content:space-between;align-items:center;gap:7px;min-height:25px;font-size:11px}.setting input[type=number]{width:48px;min-width:0;flex:none;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px;text-align:right}.setting input[type=checkbox]{accent-color:#70d69b;width:15px;height:15px;margin:0;flex:none}.setting small{color:#9aac9f}.setting .label{flex:1;min-width:0;overflow-wrap:anywhere}.setting.range{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:4px;justify-items:stretch}.setting.range .label{grid-column:1/-1}.setting.range input[type=number]{width:100%;text-align:center}.setting.range .quiet{text-align:center}.setting.tank{display:grid;grid-template-columns:minmax(0,1fr);gap:4px}.setting.tank input{width:100%;min-width:0;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px}.settings{grid-template-columns:minmax(0,1fr)}.reset{max-width:100%;white-space:normal;overflow-wrap:anywhere;font-size:11px;background:#223229;border:1px solid #43584a;border-radius:5px;padding:6px}.log-select{width:100%;min-width:0;margin:6px 0;padding:4px;background:#1a251e;color:#eef6ee;border:1px solid #486052;border-radius:4px;font-size:11px}.foot{font-size:10px;color:#9bad9f;margin-top:8px}.check{display:flex;align-items:center;gap:6px;font-size:11px;color:#b8c9bc}.check input{accent-color:#70d69b;margin:0;flex:none}.warning{color:#e3ba76}
-    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.18 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
+    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.19 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
     <div class="body" id="body"><div class="status"><span class="dot" id="dot"></span><span id="status">Ожидаем клиент</span></div>
     <div class="actions"><button class="start" id="toggle">Включить</button></div>
     <div class="warning quiet" id="shotWarning" style="margin-top:5px" hidden></div>
@@ -1396,7 +1452,7 @@
   for(const [k,label,min,max] of fields){const row=el('label','setting');row.append(el('span','label',label));const input=el('input');input.type='number';input.min=min;input.max=max;input.step=1;row.append(input);$('settings').append(row);controls.push({k,input,kind:'number'});input.addEventListener('change',()=>apply({...settings,[k]:input.value}));}
   for(const [k,d] of Object.entries(C.SKILLS)){const row=el('label','setting');row.append(el('span','label',d.name));const input=el('input');input.type='checkbox';row.append(input);$(['cleanse','purify','prayer'].includes(k)?'general':'settings').append(row);controls.push({k,input,kind:'skill'});input.addEventListener('change',()=>apply({...settings,skills:{...settings.skills,[k]:input.checked}}));}
   const potionRow=el('label','setting');potionRow.append(el('span','label','Автоматическое зелье маны'));const potion=el('input');potion.type='checkbox';potionRow.append(potion);$('general').append(potionRow);controls.push({k:'potion',input:potion,kind:'flag'});potion.addEventListener('change',()=>apply({...settings,potion:potion.checked}));
-  for(const [k,label] of [['followLeader','Следовать за лидером группы'],['attackAlert','Сообщать об атаке на бишопа'],['resourceAlert','Сообщать о нехватке ресурсов'],['oathReturn','Возвращаться к месту обета вслед за лидером']]){
+  for(const [k,label] of [['followLeader','Следовать за основным танком'],['attackAlert','Сообщать об атаке на бишопа'],['resourceAlert','Сообщать о нехватке ресурсов'],['oathReturn','Возвращаться к месту обета вслед за танком']]){
     const row=el('label','setting');row.append(el('span','label',label));const input=el('input');input.type='checkbox';row.append(input);
     $('general').append(row);controls.push({k,input,kind:'flag'});input.addEventListener('change',()=>apply({...settings,[k]:input.checked}));
   }

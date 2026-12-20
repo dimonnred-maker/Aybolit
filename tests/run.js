@@ -179,7 +179,7 @@ test('Recheck rejects target that moves between decision and sending a heal',()=
 test('Recheck rejects group heal when a patient disappears between decision and send',()=>{
  const s=snapshot([person(1,4000),person(2,4000)]),f=fake(s);f.ctrl.start(false,false);let reads=0;
  f.ctrl.adapter.capture=()=>{if(++reads===2)s.group[1].distance=null;return s;};
- f.step();assert.deepEqual(f.requests,[]);
+ f.step();assert.deepEqual(f.requests,[['target',1]]);
 });
 test('Unknown party member blocks unsafe Balance Life prediction',()=>{
  const a=decide(snapshot([person(1,5000),person(2,1000),person(3,5000,5000,{distance:null})]));
@@ -409,12 +409,11 @@ test('Follow off, dry run, outside party, self leader, invisible leader and tele
    f.ctrl.stop();
  }
 });
-test('Leader change suspends without switching; new checkbox cycle starts new leader only explicitly',()=>{
+test('Selected tank change stops old Follow and starts the next selected tank',()=>{
  const f=supportFake(followSnapshot(),{followLeader:true});f.ctrl.start(false,false);f.step();
- f.s.follow.leaderId=3;f.step();f.step();
+ f.s.follow.leaderId=3;f.step();
  assert.deepEqual(f.calls,[['follow',2],['stopFollow',2]]);
- f.ctrl.setConfig({...f.ctrl.settings,followLeader:false});f.ctrl.setConfig({...f.ctrl.settings,followLeader:true});
- f.step();assert.deepEqual(f.calls.at(-1),['follow',3]);
+ f.step();assert.deepEqual(f.calls,[['follow',2],['stopFollow',2],['follow',3]]);
 });
 test('Teleport generation invalidates Follow ownership; no automatic recovery or movement after teleport',()=>{
  const f=supportFake(followSnapshot(),{followLeader:true});f.ctrl.start(false,false);f.step();
@@ -478,8 +477,10 @@ test('Real adapter: exact native Follow pair and 30-unit cancellation, valid ide
  const calls=[],leaderActor={},ownActor={movementComponent:{actorState:{desired:{actor:null},locomotion:false}}};
  const me={objectId:1,curHp:100,curMp:100,maxHp:100,maxMp:100};
  const n={actors:{inWorld:true,userInfo:me,userId:1,teleportGeneration:1,objects:new Map([[1,{actor:ownActor}],[2,{objectId:2,isRemoved:false,actor:leaderActor}]])},
- community:{partyLeaderId:2,partyMembers:new Map([[2,{objectId:2,curHp:100}]])},deps:{render:{player:{position:{x:10,y:20,z:30}}}},
+ community:{partyLeaderId:3,partyMembers:new Map([[2,{objectId:2,curHp:100,name:'Tank',classId:99}]])},ui:{partyWnd:{arrMembers:[],rows:new Map()}},deps:{render:{player:{position:{x:10,y:20,z:30}}}},
  requestPartyMemberAction:(...args)=>calls.push(['action',...args]),session:{game:{moveBackwardToLocation:(...args)=>calls.push(['move',...args]),requestL2wChannelSay:(...args)=>calls.push(['chat',...args])}}};
+ const row={member:n.community.partyMembers.get(2)};n.ui.partyWnd.arrMembers.push(row);
+ n.ui.partyWnd.rows.set(row,{classTexture:'L2UI_CH3.PartyWnd.party_styleicon3_3'});
  const game={manNetwork:n},a=new Adapter(()=>game);
  const s={network:n,game,self:{id:1},follow:{generation:1}};
  assert(a.startFollow(s,2));assert.deepEqual(calls,[['action',2,false,false],['action',2,false,false]]);
@@ -568,7 +569,7 @@ test('Oath toggle off cancels pending, but never interrupts own already started 
  f.ctrl.setConfig({...f.ctrl.settings,oathReturn:false});f.s.group[1].hp=3500;f.step(100);assert.equal(f.calls.length,1);
  f.ctrl.stop();f.step(10000);assert.equal(f.calls.length,1);
 });
-test('Real Oath observer only accepts current party leader and exact skill, preserves original semantics',()=>{
+test('Real Oath observer only accepts party members and exact skill, preserves original semantics',()=>{
  const seen=[],calls=[];
  const proto={startServerSkill(...args){assert.equal(this,combat);calls.push(args);return 123;},stopSkill(id){assert.equal(this,combat);calls.push(id);return 456;}};
  const combat=Object.create(proto),n={combat,actors:{inWorld:true,userInfo:{objectId:1,curHp:100},teleportGeneration:1},community:{partyLeaderId:2,partyMembers:new Map([[2,{}]])}};
@@ -804,7 +805,7 @@ test('Startup chat once per session, on joining party, never in dry run or solo'
  const f=fake(snapshot(undefined,{inParty:false}));const messages=[];
  f.a.sendPartyAlert=(_,msg)=>{messages.push(msg);return true;};
  f.ctrl.start(false,false);f.step();assert.deepEqual(messages,[]);
- f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['=====Бот "Айболит" версия 0.1.18 активирован=====']);
+ f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['=====Бот "Айболит" версия 0.1.19 активирован=====']);
  f.ctrl.stop();f.ctrl.stop();assert.equal(messages.at(-1),'=====Бот "Айболит" выключен=====');assert.equal(messages.length,2);
  f.ctrl.start(true,false);f.step();assert.equal(messages.length,2);
  f.ctrl.stop();f.ctrl.start(false,false);f.step();assert.equal(messages.length,3);
@@ -918,5 +919,37 @@ test('State observer is optional, read-only field untouched, stop removes handle
  const f=fake(snapshot());let notify,cleaned=0;
  f.a.observeState=(_,fn)=>{notify=fn;return ()=>cleaned++;};
  f.ctrl.start(false,false);notify({type:'hp'});f.ctrl.stop();notify({type:'target'});assert.equal(cleaned,1);
+});
+test('A matching native cast can finish without STOP; a stale correlated gauge is ignored only with live idle evidence',()=>{
+ const f=fastCastFixture(1700);
+ f.emit({type:'start',skill:1218,targetId:2,duration:600});
+ f.s.cast=600;f.s.castStart=100;f.s.nativeIdle=false;f.step(50);
+ f.step(1000);assert.equal(f.requests.length,1);
+ f.s.nativeIdle=true;f.s.group[1].hp=2900;f.step(1);
+ assert.deepEqual(f.requests,[['cast',1218],['cast',1218]]);
+});
+test('Native cast unrelated gauge and busy actor are never bypassed; late stop reference ignored',()=>{
+ const f=fastCastFixture(1700),ref={id:1218};
+ f.emit({type:'start',skill:1218,targetId:2,duration:600,castRef:ref});
+ f.emit({type:'stop',skill:1218,castRef:{id:1218}});assert.equal(f.ctrl.pending.nativeStop,undefined);
+ f.s.cast=2000;f.s.castStart=100;f.s.nativeIdle=false;f.step(50);
+ f.s.castStart=101;f.s.nativeIdle=true;f.step(31000);
+ assert.equal(f.requests.length,1);assert(f.ctrl.running);
+ f.s.cast=0;f.s.group[1].hp=2900;f.step();assert.equal(f.requests.length,2);
+});
+test('Critical settling patient does not lose turn to ordinary single heal',()=>{
+ const f=fastCastFixture(1700);f.s.group.push(person(3,3500));f.s.skills.group.ready=false;
+ f.emit({type:'start',skill:1218,targetId:2,duration:500});f.step(100);
+ f.advance(400);f.emit({type:'stop'});f.step(1);assert.equal(f.requests.length,1);
+ f.step(150);assert.deepEqual(f.requests,[['cast',1218],['cast',1218]]);
+});
+test('No selected tank means no following or oath, ordinary healing remains active',()=>{
+ const f=oathFake({}, {followLeader:true});f.s.follow.leaderId=null;f.s.follow.leaderAvailable=false;
+ f.ctrl.start(false,false);f.event();f.step(5000);assert.deepEqual(f.calls,[]);
+ f.s.group[1].hp=3500;f.step();assert.deepEqual(f.calls,[['cast',1401]]);
+});
+test('Oath follows selected tank, not party leader',()=>{
+ const f=oathFake();f.s.follow.leaderId=3;f.ctrl.start(false,false);f.event();f.step(5000);assert.deepEqual(f.calls,[]);
+ f.event(oathEvent({id:3,stamp:43}));f.step(5000);assert.deepEqual(f.calls,[['cast',49807]]);
 });
 console.log(`\n${passed} checks passed`);
