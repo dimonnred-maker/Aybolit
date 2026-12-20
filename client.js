@@ -310,7 +310,7 @@
     }
     start(settings,character,dry,partial){
       this.clear();this.storageError=false;this.active=true;this.lastSample=-Infinity;this.lastFingerprint=null;this.lastStateAt=-Infinity;
-      this.data={schema:1,version:'0.1.13',character,dry,startedAt:new Date().toISOString(),partial,endedAt:null,events:[]};
+      this.data={schema:1,version:'0.1.14',character,dry,startedAt:new Date().toISOString(),partial,endedAt:null,events:[]};
       this.add('start',{settings});this.flush();
     }
     resume(settings,character,dry){
@@ -376,7 +376,7 @@
       this.followRun=null;this.followStop=null;this.followStopTimer=null;this.autoTimer=true;
       this.oathCleanup=null;this.oathToken=null;this.oathQueue=null;this.oathCast=null;this.oathSeen=null;
       this.hitCleanup=null;this.hitToken=null;this.hitPending=null;this.lastHit=-Infinity;this.lastAlert=-Infinity;
-      this.tankName='';this.tankAlertSent=false;this.tankAlertNext=-Infinity;
+      this.tankName='';this.tankAlertSent=false;this.tankAlertNext=-Infinity;this.tankConfirmedId=null;this.tankConfirmNext=-Infinity;
       this.resourceNotices=new Map();this.journal=new Journal();this.pending=null;this.last=null;this.shotRequests=new Map();this.shotNotice='';this.logs=[];this.status='Остановлен';this.timer=null;this.errors=0;
     }
     log(line) { if(this.journal.active)this.journal.add('event',{line}); }
@@ -400,9 +400,23 @@
     }
     setTankName(name){this.tankName=String(name??'').slice(0,64);}
     tankNotice(s,t){
-      if(this.dry||!s.inParty||this.tankAlertSent||t<this.tankAlertNext)return;
+      if(this.dry||!s.inParty)return;
       const choice=resolveMainTank(s.tankRoster,this.tankName);
-      if(choice.status!=='ambiguous'&&choice.status!=='invalid')return;
+      if(choice.tank){
+        // Use the canonical name from the selected party member, never the typed
+        // nickname or a particular character. Transient missing rows do not
+        // clear the last announcement, so the same tank is not announced again.
+        if(choice.tank.id===this.tankConfirmedId||t<this.tankConfirmNext)return;
+        this.tankConfirmNext=t+5000;
+        const message='Танк определен '+choice.tank.name;
+        try{
+          if(this.adapter.sendPartyAlert?.(s,message)){
+            this.tankConfirmedId=choice.tank.id;this.tankConfirmNext=-Infinity;this.log('Чат группы: '+message);
+          }
+        }catch{this.log('Оповещение о танке: чат недоступен');}
+        return;
+      }
+      if(this.tankAlertSent||t<this.tankAlertNext||(choice.status!=='ambiguous'&&choice.status!=='invalid'))return;
       this.tankAlertNext=t+5000;
       try{
         if(this.adapter.sendPartyAlert?.(s,TANK_MESSAGE)){
@@ -429,7 +443,7 @@
       this.followRun=null;this.autoTimer=autoTimer;
       this.config=C.cycleConfig(this.settings,this.rng);this.cycleHadCare=false;this.groupContinuing=false;
       this.effects=new C.Effects();this.prayerDue=0;this.running=true;this.dry=dry;this.game=s.game;this.network=s.network;this.character=s.self.id;this.active=new Set();this.loss.clear();this.blocked.clear();this.settling.clear();this.pending=null;this.errors=0;this.last=s;this.logs=[];this.shotRequests.clear();this.shotNotice='';
-      this.tankAlertSent=false;this.tankAlertNext=-Infinity;
+      this.tankAlertSent=false;this.tankAlertNext=-Infinity;this.tankConfirmedId=null;this.tankConfirmNext=-Infinity;
       this.resourceNotices.clear();this.journal.data=null;this.journal.persisted=0;
       if(this.settings.diagnosticLog)this.journal.start(this.settings,this.character,dry,false);
       this.log(dry?'Симуляция: команды не отправляются':'Лечение включено');
@@ -440,7 +454,7 @@
     }
     stop(reason='Остановлен') {
       const wasRunning=this.running;
-      clearInterval(this.timer);this.timer=null;this.running=false;this.tankName='';this.tankAlertSent=false;
+      clearInterval(this.timer);this.timer=null;this.running=false;this.tankName='';this.tankAlertSent=false;this.tankConfirmedId=null;this.tankConfirmNext=-Infinity;
       this.detachHitHook();this.detachOathHook();this.oathCast=null;
       if(wasRunning&&!this.dry)this.requestFollowStop();
       this.pending=null;this.settling.clear();this.active.clear();this.blocked.clear();this.status=reason;this.log(reason);if(wasRunning)this.journal.end(reason);

@@ -630,7 +630,7 @@ test('Tank recognition uses exact blue shield and accepts different tank classes
  assert.equal(resolveMainTank(roster).status,'ambiguous');
  assert.match(tankStatus(resolveMainTank(roster)),/Несколько танков/);
 });
-test('One tank auto-selected, no tanks and no party do not notify',()=>{
+test('One tank auto-selected; no tanks or no party yields no selection',()=>{
  const {n}=tankFixture([[2,99,'Tank',tankTexture],[3,88,'DD','other']]);
  assert.equal(resolveMainTank(readPartyTanks(n,1),'WrongName').tank.id,2);
  n.community.partyMembers.delete(2);
@@ -669,20 +669,20 @@ test('Multiple tanks notice once per session, no healing or Follow interference'
  assert.deepEqual(notices,['=====НЕ УКАЗАН ОСНОВНОЙ ТАНК=====']);
  assert.deepEqual(f.requests,[['cast',1401]]);
  f.step(60000);assert.equal(notices.length,1);
- f.ctrl.setTankName('Tank');f.step();assert.equal(notices.length,1);
+ f.ctrl.setTankName('Tank');f.step();assert.deepEqual(notices,['=====НЕ УКАЗАН ОСНОВНОЙ ТАНК=====','Танк определен Tank']);
  f.ctrl.stop();assert.equal(f.ctrl.tankName,'');
- f.ctrl.start(false,false);f.step();assert.equal(notices.length,2);
+ f.ctrl.start(false,false);f.step();assert.equal(notices.length,3);
 });
-test('Valid nick before startup survives start; dry run, unknown, single tank and no party suppress notice',()=>{
+test('Valid nick before startup, dry run and incomplete roster',()=>{
  const roster={complete:true,tanks:[{id:2,name:'Tank'},{id:3,name:'OtherTank'}]};
  const f=fake(snapshot(undefined,{inParty:true,tankRoster:roster}));
- let notices=0;f.ctrl.adapter.sendPartyAlert=()=>{notices++;return true;};
- f.ctrl.setTankName('Tank');f.ctrl.start(false,false);f.step();assert.equal(f.ctrl.tankName,'Tank');assert.equal(notices,0);
- f.ctrl.stop();f.ctrl.start(true,false);f.step();assert.equal(notices,0);
- f.ctrl.stop();f.ctrl.start(false,false);f.s.inParty=false;f.step();assert.equal(notices,0);
- f.s.inParty=true;f.s.tankRoster={complete:false,tanks:[roster.tanks[0]]};f.step();assert.equal(notices,0);
- f.s.tankRoster={complete:true,tanks:[roster.tanks[0]]};f.step();assert.equal(notices,0);
- f.s.tankRoster=roster;f.step();assert.equal(notices,1);
+ const notices=[];f.ctrl.adapter.sendPartyAlert=(_,msg)=>{notices.push(msg);return true;};
+ f.ctrl.setTankName(' tank ');f.ctrl.start(false,false);f.step();assert.equal(f.ctrl.tankName,' tank ');assert.deepEqual(notices,['Танк определен Tank']);
+ f.ctrl.stop();f.ctrl.start(true,false);f.step();assert.equal(notices.length,1);
+ f.ctrl.stop();f.ctrl.start(false,false);f.s.inParty=false;f.step();assert.equal(notices.length,1);
+ f.s.inParty=true;f.s.tankRoster={complete:false,tanks:[roster.tanks[0]]};f.step();assert.equal(notices.length,1);
+ f.s.tankRoster={complete:true,tanks:[roster.tanks[0]]};f.step();assert.deepEqual(notices,['Танк определен Tank','Танк определен Tank']);
+ f.s.tankRoster=roster;f.step();assert.equal(notices[2],'=====НЕ УКАЗАН ОСНОВНОЙ ТАНК=====');
 });
 test('Unavailable chat retries safely and an automatic stop resets the session nickname',()=>{
  const f=fake(snapshot(undefined,{inParty:true,tankRoster:{complete:true,tanks:[{id:2,name:'A'},{id:3,name:'B'}]}}));
@@ -690,5 +690,25 @@ test('Unavailable chat retries safely and an automatic stop resets the session n
  f.ctrl.setTankName('Wrong');f.ctrl.start(false,false);f.step();f.step(4999);assert.equal(calls,1);
  f.step(1);f.step(5000);assert.equal(calls,2);
  f.s.self.hp=0;f.step();assert.equal(f.ctrl.tankName,'');assert(!f.ctrl.running);
+});
+test('Tank confirmation uses canonical nickname, announces changes and ignores temporary missing data',()=>{
+ const first={id:20,name:'КаменнаяСтена'},second={id:21,name:'IronGuard'};
+ const f=fake(snapshot(undefined,{inParty:true,tankRoster:{complete:true,tanks:[first]}}));
+ const notices=[];f.ctrl.adapter.sendPartyAlert=(_,msg)=>{notices.push(msg);return true;};
+ f.ctrl.start(false,false);f.step();assert.deepEqual(notices,['Танк определен КаменнаяСтена']);
+ f.step(60000);assert.equal(notices.length,1);
+ f.s.tankRoster={complete:false,tanks:[]};f.step();
+ f.s.tankRoster={complete:true,tanks:[first]};f.step();assert.equal(notices.length,1);
+ f.s.tankRoster={complete:true,tanks:[first,second]};f.ctrl.setTankName(' ironguard ');f.step();
+ assert.deepEqual(notices,['Танк определен КаменнаяСтена','Танк определен IronGuard']);
+ f.step(60000);assert.equal(notices.length,2);
+ f.ctrl.setTankName('КаменнаяСтена');f.step();assert.equal(notices[2],'Танк определен КаменнаяСтена');
+ f.ctrl.stop();f.step();assert.equal(notices.length,3);
+});
+test('Tank confirmation retries failed chat, never repeats a successful send request',()=>{
+ const f=fake(snapshot(undefined,{inParty:true,tankRoster:{complete:true,tanks:[{id:7,name:'Shield'}]}}));
+ const attempts=[];f.ctrl.adapter.sendPartyAlert=(_,msg)=>{attempts.push(msg);return attempts.length>1;};
+ f.ctrl.start(false,false);f.step();f.step(4999);assert.equal(attempts.length,1);
+ f.step(1);f.step(60000);assert.deepEqual(attempts,['Танк определен Shield','Танк определен Shield']);
 });
 console.log(`\n${passed} checks passed`);
