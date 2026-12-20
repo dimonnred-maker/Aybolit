@@ -99,32 +99,39 @@
       reason, affected:p ? [p.id] : targets.map(t=>t.id) });
     const time = k => Math.max(1,data(k)?.time ?? SKILLS[k].time);
     // Benediction has priority over a potion only in a genuine group emergency.
-    if (groupAll.length >= 2 && groupCare.length >= 2 && groupCare.some(p=>hpct(p)<c.beneCritical) &&
+    if (groupAll.length >= 2 && groupCare.some(p=>!settling.has(p.id)&&hpct(p)<=c.beneCritical) &&
       pct(s.self.mp,s.self.maxMp)<25 && ready('bene'))
       return action('bene',null,'Критическая ситуация в группе, MP < 25%',groupAll);
     // Balance is not a net heal; predict the resulting weighted percentage for every affected member.
     const weakest = [...groupAll].sort((a,b)=>hpct(a)-hpct(b))[0];
     const balanceCoverage = group.every(p=>p.self || (finite(p.distance) && (p.distance<=c.groupRange || p.distance>800)));
-    if (groupReady && balanceCoverage && groupAll.length >= 2 && weakest && hpct(weakest)<c.balanceCritical && ready('balance')) {
+    if (groupReady && balanceCoverage && groupAll.length >= 2 && weakest && hpct(weakest)<=c.balanceCritical && ready('balance')) {
       const average = pct(groupAll.reduce((n,p)=>n+p.hp,0),groupAll.reduce((n,p)=>n+p.maxHp,0));
-      const safe = average >= c.balanceSafe && average-hpct(weakest)>=15 && groupAll.every(p=>{
-        const projectedHp = p.maxHp*average/100;
-        return projectedHp - (p.lossRate||0)*time('balance')/1000 >= p.maxHp*c.balanceSafe/100;
-      });
+      // Keep the configured safe floor for the predicted redistribution. A
+      // recent hit alone must not reject a safe redistribution: forecast
+      // through the cast against the critical floor, and require a benefit
+      // for the weakest member. Unknown coverage still rejects Balance.
+      const projected = p => average - (p.lossRate||0)*time('balance')/1000/p.maxHp*100;
+      const currentProjected = p => hpct(p) - (p.lossRate||0)*time('balance')/1000/p.maxHp*100;
+      const safe = average >= c.balanceSafe && average > hpct(weakest) &&
+        projected(weakest)>currentProjected(weakest) &&
+        groupAll.every(p=>projected(p)>=c.balanceCritical);
       if (safe) return action('balance',null,`Выравнивание HP до ≈${Math.round(average)}%`,groupAll);
     }
-    // Critical patients first; do not let an unavailable Battle Heal hide the weakest.
+    // A single severely injured member needs the fast Battle Heal even
+    // if ordinary wounds elsewhere meet the group threshold. If several
+    // members are severely injured, prefer the available group heal.
     const emergency = ranked.find(p=>need(p)&&urgent(p));
+    const severe = groupAll.filter(p=>need(p)&&!settling.has(p.id)&&hpct(p)<=40);
+    if(emergency&&hpct(emergency)<=40&&severe.length===1&&ready('battle',emergency))
+      return action('battle',emergency,'Экстренный быстрый хил: HP ≤ 40%');
+    if (massCare.length>=c.groupMin && ready('group'))
+      return action('group',null,`Массовый хил · ${massCare.length} раненых`,groupAll);
     const groupOnlyCritical=groupAll.some(p=>need(p)&&!settling.has(p.id)&&!inRange(p,c.singleRange)&&hpct(p)<30);
     if(groupOnlyCritical&&(!emergency||hpct(emergency)>=30)&&ready('group'))
       return action('group',null,'Экстренный массовый хил: цель вне одиночного радиуса',groupAll);
-    if (emergency && (hpct(emergency)<30 || massCare.length<c.groupMin || !ready('group')) && ready('battle',emergency)) return action('battle',emergency,'Критически низкое HP');
-    if (emergency && hpct(emergency)<30 && ready('major',emergency)) return action('major',emergency,'Экстренный Major Heal');
-    // Do not ignore a critically injured member who can only be reached by a group heal.
-    if(groupOnlyCritical&&ready('group'))
-      return action('group',null,'Экстренный массовый хил: цель вне одиночного радиуса',groupAll);
-    if (massCare.length>=c.groupMin && ready('group'))
-      return action('group',null,`Массовый хил · ${massCare.length} раненых`,groupAll);
+    if (emergency && ready('battle',emergency)) return action('battle',emergency,'Критически низкое HP');
+    if (groupOnlyCritical&&ready('group')) return action('group',null,'Экстренный массовый хил: цель вне одиночного радиуса',groupAll);
     for (const p of ranked.filter(need)) {
       const restore = Math.min(deficit(p),p.maxHp*0.30);
       const enoughTime = p.hp - (p.lossRate||0)*time('restore')/1000 > p.maxHp*c.emergency/100;
@@ -132,6 +139,7 @@
           restore >= (data('major')?.heal ?? SKILLS.major.heal)*1.25 &&
           restore/time('restore') >= (data('major')?.heal ?? SKILLS.major.heal)/time('major'))
         return action('restore',p,'Выгодное процентное восстановление');
+      if (urgent(p) && ready('battle',p)) return action('battle',p,'Критически низкое HP');
       if (ready('major',p)) return action('major',p,'Долечивание до целевого HP');
       if (ready('battle',p)) return action('battle',p,'Major Heal недоступен');
       // Restore fallback also works if ore or normal heals are not available.
@@ -214,7 +222,7 @@
       for(const p of ranked){
         if(critical(p))continue;
         const es=effects.for(p).filter(e=>cats.includes(e.category));
-        for(const k of keys)if(ready(k,p)&&es.some(e=>eligible(e,k))&&(k!=='vitalize'||p.maxHp-p.hp>=Math.max(1,(s.skills[k].heal||780)*0.5)))return action(k,p,'Снятие '+es.find(e=>eligible(e,k)).category,k==='vitalize');
+        for(const k of keys)if(ready(k,p)&&es.some(e=>eligible(e,k))&&(k!=='vitalize'||p.maxHp-p.hp>=Math.max(1,(s.skills[k].heal||780)*0.5))){const e=es.find(e=>eligible(e,k));return {...action(k,p,'Снятие '+e.category,k==='vitalize'),debuff:e.category};}
       }
       return null;
     };

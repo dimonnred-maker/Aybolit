@@ -70,6 +70,8 @@ assert.match(shadow.html,/\.panel\{width:180px;min-width:min\(152px,calc\(100vw 
 assert.match(shadow.html,/\.setting\.range\{display:grid/);
 assert.equal(shadow.getElementById('settings').children[0].className,'setting range');
 assert.equal(shadow.getElementById('mainView').hidden,false);
+assert.match(shadow.html, /id="mainView"[\s\S]*?id="diagnostics"[\s\S]*?id="openSettings"[\s\S]*?id="settingsView"/);
+assert.equal(shadow.getElementById('diagnostics').open,false);
 assert.equal(shadow.getElementById('settingsView').hidden,true);
 shadow.getElementById('openSettings').fire('click');
 assert.equal(shadow.getElementById('mainView').hidden,true);
@@ -153,7 +155,7 @@ assert.equal(getSetting(shadow,'Сообщать об атаке на бишоп
 assert.equal(sandbox.__BishopHelperPanel.controller.running,false);
 assert.equal(shadow.getElementById('toggle').textContent,'Включить');
 assert.equal(getSetting(shadow,'Ник основного танка').value,'');
-console.log('PASS separate settings view, exclusive collapsed submenus, static reference, navigation while running, saved settings and safe reload (DOM mock)');
+console.log('PASS separate settings view, main-screen collapsed diagnostics, static reference, navigation while running, saved settings and safe reload (DOM mock)');
 
 const journal=sandbox.__BishopHelperPanel.controller.journal;
 for(let i=1;i<=11;i++){journal.start(Core.DEFAULTS,1,false,false);journal.add('test',{i});journal.end('off');}

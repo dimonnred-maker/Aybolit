@@ -40,12 +40,12 @@ const pkg=async v=>{const code='/* Aybolit payload '+v+' */\nwindow.test=true;\n
   const code=fs.readFileSync(path.join(root,'Aybolit.payload.js'),'utf8');
   assert.equal(release.version,JSON.parse(fs.readFileSync(path.join(root,'manifest.json'),'utf8')).version);
   assert(await validPackage({...release,code},hash));
-  const result=await boot({installed:'0.1.15',hash,readCache:()=>null,
+  const result=await boot({installed:'0.1.16',hash,readCache:()=>null,
     fetchManifest:u=>{assert.equal(u,manifestUrl);return release;},
     fetchPayload:u=>{assert.equal(u,payloadUrl);return code;},
-    startRemote:(actual,version)=>{assert.equal(actual,code);assert.equal(version,'0.1.16');return true;},
+    startRemote:(actual,version)=>{assert.equal(actual,code);assert.equal(version,'0.1.17');return true;},
     writeCache:p=>assert.equal(p.sha256,release.sha256),startEmbedded:()=>assert.fail('unexpected fallback')});
-  assert.deepEqual(result,{version:'0.1.16',source:'remote'});
-  console.log('PASS actual 0.1.16 payload: SHA-256 and 0.1.15 -> 0.1.16 startup update');
+  assert.deepEqual(result,{version:'0.1.17',source:'remote'});
+  console.log('PASS actual 0.1.17 payload: SHA-256 and 0.1.16 -> 0.1.17 startup update');
   console.log('PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures');
 })().catch(e=>{console.error(e);process.exitCode=1;});

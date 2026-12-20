@@ -110,17 +110,25 @@ PASS Tank confirmation uses canonical nickname, announces changes and ignores te
 PASS Tank confirmation retries failed chat, never repeats a successful send request
 PASS Native acknowledgement of a short Battle Heal entirely between two one-second polls
 PASS Native start without a gauge waits for cast duration instead of sending overlapping heal
-PASS A genuinely unacknowledged Battle Heal falls back swiftly and backs off across targets
+PASS A genuinely unacknowledged Battle Heal falls back swiftly and backs off only its target
 PASS Only the matching native spell and target acknowledge a request; early native stop is not success
 PASS Native observation preserves game methods, ignores other characters, handles oath hook nesting
 PASS Prayer never fills the post-heal HP settling window or overtakes ongoing care
 PASS Emergency group heal reaches critical ally at 652 before routine single heal
+PASS Startup chat once per session, on joining party, never in dry run or solo
+PASS Cure messages use selected category and canonical nickname, only at confirmed start
+PASS Cure message from gauge fallback and no announcement on failed cast
+PASS Potion confirmation is independent of healing and does not delay a critical cast
+PASS Benediction may save one critical member of a party at low MP, not at high MP
+PASS Balance accepts a safe redistribution despite ongoing damage, rejects unsafe forecast
+PASS Battle Heal unavailable for one target is still eligible on another
+PASS Gauge updates wake observer, preserve return value and restore original method
+PASS At 40% one severe patient gets Battle Heal ahead of mass; two severe get Group Heal
+PASS Repeated confirmed Battle Heal on a patient still under 40% has no artificial gap
 
-117 checks passed
-PASS separate settings view, exclusive collapsed submenus, static reference, navigation while running, saved settings and safe reload (DOM mock)
-PASS diagnostic history, selection and actual JSON download (DOM mock)
-PASS actual 0.1.16 payload: SHA-256 and 0.1.15 -> 0.1.16 startup update
-PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures
+127 checks passed
 Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.
-PASS syntax and source bundle
-NOT RUN Chromium integration: Playwright Chromium executable missing
+PASS actual 0.1.17 payload: SHA-256 and 0.1.16 -> 0.1.17 startup update
+PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures
+PASS separate settings view, main-screen collapsed diagnostics, static reference, navigation while running, saved settings and safe reload (DOM mock)
+PASS diagnostic history, selection and actual JSON download (DOM mock)
