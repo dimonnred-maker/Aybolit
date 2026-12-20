@@ -23,6 +23,7 @@ const fs=require('node:fs');const os=require('node:os');const path=require('node
  });
  await page.goto('https://l2w.io/');
  const panel=page.locator('#bishop-helper-v01');await panel.waitFor({timeout:15000});
+ assert((await panel.locator('#window').boundingBox()).width<=188);
  await panel.getByRole('button',{name:'Включить'}).waitFor();
  await page.waitForTimeout(300);
  assert.equal(await panel.locator('#party').count(),0);

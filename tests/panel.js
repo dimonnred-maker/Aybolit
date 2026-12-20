@@ -61,6 +61,9 @@ const getSetting=(shadow,label,upper=false)=>{
 memory.set('bishop-helper-v01-settings',JSON.stringify({start:75,emergency:40,groupStart:70,groupMin:3,finish:94,potionMp:55,skills:{major:true,bene:false}}));
 let shadow=mount();
 assert.match(shadow.html,/Необходимые требования/);
+assert.match(shadow.html,/\.panel\{width:180px;min-width:min\(152px,calc\(100vw - 12px\)\);max-width:min\(188px,/);
+assert.match(shadow.html,/\.setting\.range\{display:grid/);
+assert.equal(shadow.getElementById('settings').children[0].className,'setting range');
 assert.equal(shadow.getElementById('mainView').hidden,false);
 assert.equal(shadow.getElementById('settingsView').hidden,true);
 shadow.getElementById('openSettings').fire('click');

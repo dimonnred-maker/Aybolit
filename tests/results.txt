@@ -98,7 +98,7 @@ PASS Diagnostic journal opt-in, complete session, chunks, reload, immutable snap
 
 97 checks passed
 PASS separate settings view, exclusive collapsed submenus, static reference, navigation while running, saved settings and safe reload (DOM mock)
-PASS actual 0.1.11 payload: SHA-256 and 0.1.10 -> 0.1.11 startup update
+PASS actual 0.1.12 payload: SHA-256 and 0.1.11 -> 0.1.12 startup update
 PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures
 Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.
 PASS syntax and source bundle

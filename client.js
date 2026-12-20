@@ -267,7 +267,7 @@
     }
     start(settings,character,dry,partial){
       this.clear();this.storageError=false;this.active=true;this.lastSample=-Infinity;this.lastFingerprint=null;this.lastStateAt=-Infinity;
-      this.data={schema:1,version:'0.1.11',character,dry,startedAt:new Date().toISOString(),partial,endedAt:null,events:[]};
+      this.data={schema:1,version:'0.1.12',character,dry,startedAt:new Date().toISOString(),partial,endedAt:null,events:[]};
       this.add('start',{settings});this.flush();
     }
     resume(settings,character,dry){

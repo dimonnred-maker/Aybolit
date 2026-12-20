@@ -1,4 +1,4 @@
-/* Aybolit payload 0.1.11 */
+/* Aybolit payload 0.1.12 */
 /* Aybolit v0.1 — deterministic healing policy; no DOM or game calls. */
 (function (root, factory) {
   const api = factory();
@@ -502,7 +502,7 @@
     }
     start(settings,character,dry,partial){
       this.clear();this.storageError=false;this.active=true;this.lastSample=-Infinity;this.lastFingerprint=null;this.lastStateAt=-Infinity;
-      this.data={schema:1,version:'0.1.11',character,dry,startedAt:new Date().toISOString(),partial,endedAt:null,events:[]};
+      this.data={schema:1,version:'0.1.12',character,dry,startedAt:new Date().toISOString(),partial,endedAt:null,events:[]};
       this.add('start',{settings});this.flush();
     }
     resume(settings,character,dry){
@@ -1018,16 +1018,16 @@
   shadow.innerHTML=`<style>
     :host{font:13px/1.35 system-ui,Arial,sans-serif;color:#e8ede8;box-sizing:border-box;pointer-events:auto;color-scheme:dark;display:block}
     *{box-sizing:border-box} button,input{font:inherit} button{cursor:pointer;color:inherit} button:disabled{opacity:.45;cursor:default}
-    .panel{width:300px;min-width:240px;max-width:calc(100vw - 12px);min-height:140px;max-height:calc(100vh - 26px);background:#121917f5;border:1px solid #385347;border-radius:12px;box-shadow:0 12px 35px #0009;overflow:hidden;resize:both;display:flex;flex-direction:column}.panel[hidden],.mini[hidden]{display:none!important}.mini{display:flex;align-items:center;gap:7px;padding:8px 11px;background:#1a2821;border:1px solid #496651;border-radius:8px;box-shadow:0 4px 16px #0008;font-weight:700;touch-action:none}.mini.on{border-color:#71d99c;color:#71d99c}.req{color:#ff7777;font-size:12px;margin:8px 0 0;font-weight:650}.spell-name{color:#9ed7ff}.resource-name{color:#f3cf70}.reference{font-size:12px;line-height:1.55}.reference p{margin:8px 0 0}.reference ul{margin:3px 0 0;padding-left:17px}
-    .head{padding:10px 12px;display:flex;align-items:center;gap:8px;background:#1a2821;cursor:move;user-select:none;touch-action:none}
-    .mark{display:grid;place-items:center;width:30px;height:30px;border-radius:7px;background:#71d99c;color:#14251c;font-size:23px;font-weight:800;line-height:1}
-    .brand{font-weight:750;font-size:15px;letter-spacing:.015em}.sub{color:#93b5a2;font-size:10px}.head button{margin-left:auto;background:#24372c;border:1px solid #3c5547;border-radius:6px;padding:3px 8px}
-    .body{padding:11px 12px;overflow:auto;scrollbar-width:thin}.body[hidden],.view[hidden]{display:none}.nav{width:100%;margin-top:10px;padding:7px 8px;text-align:left;background:#223229;border:1px solid #43584a;border-radius:6px;font-weight:650}.settings-reset{margin-top:12px;width:100%}
+    .panel{width:180px;min-width:min(152px,calc(100vw - 12px));max-width:min(188px,calc(100vw - 12px));min-height:140px;max-height:calc(100vh - 26px);background:#121917f5;border:1px solid #385347;border-radius:12px;box-shadow:0 12px 35px #0009;overflow:hidden;resize:both;display:flex;flex-direction:column}.panel[hidden],.mini[hidden]{display:none!important}.mini{display:flex;align-items:center;gap:7px;padding:8px 11px;background:#1a2821;border:1px solid #496651;border-radius:8px;box-shadow:0 4px 16px #0008;font-weight:700;touch-action:none}.mini.on{border-color:#71d99c;color:#71d99c}.req{color:#ff7777;font-size:12px;margin:8px 0 0;font-weight:650}.spell-name{color:#9ed7ff}.resource-name{color:#f3cf70}.reference{font-size:12px;line-height:1.55}.reference p{margin:8px 0 0}.reference ul{margin:3px 0 0;padding-left:17px}
+    .head{padding:8px;display:flex;align-items:center;gap:6px;background:#1a2821;cursor:move;user-select:none;touch-action:none}
+    .mark{display:grid;place-items:center;width:24px;height:24px;flex:none;border-radius:6px;background:#71d99c;color:#14251c;font-size:23px;font-weight:800;line-height:1}
+    .brand{font-weight:750;font-size:15px;letter-spacing:.015em}.sub{color:#93b5a2;font-size:10px}.head button{margin-left:auto;background:#24372c;border:1px solid #3c5547;border-radius:6px;padding:3px 6px;flex:none}
+    .body{padding:8px;overflow-wrap:anywhere;overflow:auto;scrollbar-width:thin}.body[hidden],.view[hidden]{display:none}.nav{width:100%;margin-top:10px;padding:7px 8px;text-align:left;background:#223229;border:1px solid #43584a;border-radius:6px;font-weight:650}.settings-reset{margin-top:12px;width:100%}
     .status{display:flex;gap:7px;align-items:center;color:#c3d6c9;font-size:12px;min-height:20px;overflow-wrap:anywhere}.dot{width:8px;height:8px;border-radius:50%;background:#7b8981;flex:none}.dot.on{background:#68db93;box-shadow:0 0 7px #68db9366}
     .actions{display:flex;margin:9px 0}.actions button{width:100%}.actions button{border-radius:7px;padding:8px 6px;font-weight:750;border:1px solid #51685b;background:#2c3b32}.actions .start{background:#70d69b;border-color:#70d69b;color:#10271b}.actions .stop{background:#a54141;border-color:#b85757;color:#fff}
     .quiet{color:#9eaea3;font-size:11px}
-    details{border-top:1px solid #324339;margin-top:10px;padding-top:8px}summary{cursor:pointer;color:#cce0d1;font-weight:650;user-select:none}.settings{padding-top:7px;display:grid;gap:6px}.setting{display:flex;justify-content:space-between;align-items:center;gap:7px;min-height:25px;font-size:11px}.setting input[type=number]{width:60px;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px;text-align:right}.setting input[type=checkbox]{accent-color:#70d69b;width:15px;height:15px;margin:0}.setting small{color:#9aac9f}.setting .label{flex:1}.reset{font-size:11px;background:#223229;border:1px solid #43584a;border-radius:5px;padding:6px}.foot{font-size:10px;color:#9bad9f;margin-top:8px}.check{display:flex;align-items:center;gap:6px;font-size:11px;color:#b8c9bc}.check input{accent-color:#70d69b;margin:0}.warning{color:#e3ba76}
-    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.11 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
+    details{border-top:1px solid #324339;margin-top:10px;padding-top:8px}summary{cursor:pointer;color:#cce0d1;font-weight:650;user-select:none}.settings{padding-top:7px;display:grid;gap:6px}.setting{display:flex;justify-content:space-between;align-items:center;gap:7px;min-height:25px;font-size:11px}.setting input[type=number]{width:48px;min-width:0;flex:none;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px;text-align:right}.setting input[type=checkbox]{accent-color:#70d69b;width:15px;height:15px;margin:0;flex:none}.setting small{color:#9aac9f}.setting .label{flex:1;min-width:0;overflow-wrap:anywhere}.setting.range{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:4px;justify-items:stretch}.setting.range .label{grid-column:1/-1}.setting.range input[type=number]{width:100%;text-align:center}.setting.range .quiet{text-align:center}.settings{grid-template-columns:minmax(0,1fr)}.reset{max-width:100%;white-space:normal;overflow-wrap:anywhere;font-size:11px;background:#223229;border:1px solid #43584a;border-radius:5px;padding:6px}.foot{font-size:10px;color:#9bad9f;margin-top:8px}.check{display:flex;align-items:center;gap:6px;font-size:11px;color:#b8c9bc}.check input{accent-color:#70d69b;margin:0;flex:none}.warning{color:#e3ba76}
+    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.12 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
     <div class="body" id="body"><div class="status"><span class="dot" id="dot"></span><span id="status">Ожидаем клиент</span></div>
     <div class="actions"><button class="start" id="toggle">Включить</button></div>
     <div class="warning quiet" id="shotWarning" style="margin-top:5px" hidden></div>
@@ -1070,11 +1070,11 @@
   function apply(next){settings=C.config(next);controller.setConfig(settings);persist();syncFields();}
   const controls=[];
   for(const [k,label] of ranges){
-    const row=el('div','setting');row.append(el('span','label',label));
+    const row=el('div','setting range');row.append(el('span','label',label));
     for(const [i,key] of [[0,k],[1,k+'Max']]){
       if(i)row.append(el('span','quiet','–'));
       const input=el('input');input.type='number';input.min=k==='restoreDeficit'?30:1;input.max=k==='restoreDeficit'?99:100;input.step=1;
-      input.setAttribute('aria-label',label+(i?' максимум':' минимум'));input.style.width='48px';
+      input.setAttribute('aria-label',label+(i?' максимум':' минимум'));
       row.append(input);controls.push({k:key,input,kind:'number'});
       input.addEventListener('change',()=>apply({...settings,[key]:input.value}));
     }
