@@ -33,7 +33,7 @@
     .actions{display:flex;margin:9px 0}.actions button{width:100%}.actions button{border-radius:7px;padding:8px 6px;font-weight:750;border:1px solid #51685b;background:#2c3b32}.actions .start{background:#70d69b;border-color:#70d69b;color:#10271b}.actions .stop{background:#a54141;border-color:#b85757;color:#fff}
     .quiet{color:#9eaea3;font-size:11px}
     details{border-top:1px solid #324339;margin-top:10px;padding-top:8px}summary{cursor:pointer;color:#cce0d1;font-weight:650;user-select:none}.settings{padding-top:7px;display:grid;gap:6px}.setting{display:flex;justify-content:space-between;align-items:center;gap:7px;min-height:25px;font-size:11px}.setting input[type=number]{width:60px;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px;text-align:right}.setting input[type=checkbox]{accent-color:#70d69b;width:15px;height:15px;margin:0}.setting small{color:#9aac9f}.setting .label{flex:1}.reset{font-size:11px;background:#223229;border:1px solid #43584a;border-radius:5px;padding:6px}.foot{font-size:10px;color:#9bad9f;margin-top:8px}.check{display:flex;align-items:center;gap:6px;font-size:11px;color:#b8c9bc}.check input{accent-color:#70d69b;margin:0}.warning{color:#e3ba76}
-    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.9 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
+    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.10 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
     <div class="body" id="body"><div class="status"><span class="dot" id="dot"></span><span id="status">Ожидаем клиент</span></div>
     <div class="actions"><button class="start" id="toggle">Включить</button></div>
     <label class="check"><input type="checkbox" id="dry">Тест без игровых команд</label>
@@ -43,13 +43,14 @@
     <p class="resource-name"><strong>Ресурсы</strong></p><ul class="resource-name"><li>Превосходное зелье маны</li><li>Spirit Ore</li><li>Blessed Spiritshot</li><li>Einhasad's Holy Water</li></ul>
     <div class="req">Мин. уровень: 40 · навыки по мере изучения</div>
     </div></details>
-    <details id="healingSettings"><summary>Настройки лечения</summary><div id="settings" class="settings"></div><button class="reset" id="reset">Вернуть стандартные настройки</button></details>
+    <details id="healingSettings"><summary>Настройки лечения</summary><div id="settings" class="settings"></div><details id="diagnostics"><summary>Диагностика</summary><div id="diagnosticSettings" class="settings"></div><button class="reset" id="downloadLog">Скачать JSON последней сессии</button> <button class="reset" id="clearLog">Очистить лог</button><div class="quiet" id="logStatus"></div></details><button class="reset" id="reset">Вернуть стандартные настройки</button></details>
     <div class="foot warning" id="visibility" hidden></div></div></div>`;
   const $=id=>shadow.getElementById(id);
   const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=String(text);return e;};
   for(const d of Object.values(C.SKILLS))$('skills').append(el('li','',d.name));
   function render(){
     const s=controller.peek();
+    if(controller.journal?.storageError)$('logStatus').textContent='Хранилище недоступно/переполнено: скачайте лог до закрытия страницы.';
     $('status').textContent=controller.running?controller.status:s?(controller.status==='Остановлен'?'Готов к запуску':controller.status):'Ожидаем игровой клиент';
     $('dot').classList.toggle('on',controller.running);$('toggle').disabled=!controller.running&&(!s||!C.alive(s.self));$('toggle').textContent=controller.running?'Выключить':'Включить';$('toggle').className=controller.running?'stop':'start';$('toggle').setAttribute('aria-pressed',String(controller.running));$('mini').classList.toggle('on',controller.running);$('miniStatus').textContent=controller.running?(controller.dry?'ТЕСТ':'ВКЛ'):'ВЫКЛ';$('dry').disabled=controller.running;
     // Vital signs, resources and cast state are still read by the controller;
@@ -61,8 +62,8 @@
     $('visibility').textContent=document.hidden?'Фоновая вкладка: браузер может замедлять таймеры.':'';
   }
   function persist(){try{localStorage.setItem(KEY,JSON.stringify({...settings,thresholds014:true,thresholds016:true}));}catch{/* preferences are optional */}}
-  const ranges=[['start','Major Heal: начало (%)'],['finish','Окончание лечения (%)'],['emergency','Battle Heal: крит. HP (%)'],['groupStart','Group Heal: начало (%)'],['potionMp','Зелье при MP ≤ (%)'],['restoreDeficit','Restore Life: дефицит HP (%)']];
-  const fields=[['groupMin','Group Heal: мин. раненых',2,9],
+  const ranges=[['start','Major Heal: начало (%)'],['finish','Окончание лечения (%)'],['emergency','Greater Battle Heal: крит. HP (%)'],['groupStart','Major Group Heal: начало (%)'],['potionMp','Зелье при MP ≤ (%)'],['restoreDeficit','Restore Life: дефицит HP (%)']];
+  const fields=[['groupMin','Major Group Heal: мин. раненых',2,9],
     ['balanceCritical','Balance Life: крит. HP (%)',1,100],['balanceSafe','Balance Life: безопасный HP (%)',1,100],['beneCritical','Benediction: крит. HP (%)',1,100],
     ['singleRange','Радиус одиночных хилов',1,600],['groupRange','Радиус массовых хилов',1,740]];
   function apply(next){settings=C.config(next);controller.setConfig(settings);persist();syncFields();}
@@ -81,10 +82,25 @@
   for(const [k,label,min,max] of fields){const row=el('label','setting');row.append(el('span','label',label));const input=el('input');input.type='number';input.min=min;input.max=max;input.step=1;row.append(input);$('settings').append(row);controls.push({k,input,kind:'number'});input.addEventListener('change',()=>apply({...settings,[k]:input.value}));}
   for(const [k,d] of Object.entries(C.SKILLS)){const row=el('label','setting');row.append(el('span','label',d.name));const input=el('input');input.type='checkbox';row.append(input);$('settings').append(row);controls.push({k,input,kind:'skill'});input.addEventListener('change',()=>apply({...settings,skills:{...settings.skills,[k]:input.checked}}));}
   const potionRow=el('label','setting');potionRow.append(el('span','label','Автоматическое зелье маны'));const potion=el('input');potion.type='checkbox';potionRow.append(potion);$('settings').append(potionRow);controls.push({k:'potion',input:potion,kind:'flag'});potion.addEventListener('change',()=>apply({...settings,potion:potion.checked}));
-  for(const [k,label] of [['followLeader','Следовать за лидером группы'],['attackAlert','Сообщать об атаке на бишопа'],['oathReturn','Возвращаться к месту обета вслед за лидером']]){
+  for(const [k,label] of [['followLeader','Следовать за лидером группы'],['attackAlert','Сообщать об атаке на бишопа'],['resourceAlert','Сообщать о нехватке ресурсов'],['oathReturn','Возвращаться к месту обета вслед за лидером']]){
     const row=el('label','setting');row.append(el('span','label',label));const input=el('input');input.type='checkbox';row.append(input);
     $('settings').append(row);controls.push({k,input,kind:'flag'});input.addEventListener('change',()=>apply({...settings,[k]:input.checked}));
   }
+  const logRow=el('label','setting');logRow.append(el('span','label','Сохранять диагностический лог'));
+  const logCheck=el('input');logCheck.type='checkbox';logRow.append(logCheck);$('diagnosticSettings').append(logRow);
+  controls.push({k:'diagnosticLog',input:logCheck,kind:'flag'});logCheck.addEventListener('change',()=>apply({...settings,diagnosticLog:logCheck.checked}));
+  $('downloadLog').addEventListener('click',()=>{
+    const data=controller.journal.export();if(!data){$('logStatus').textContent='Нет записанной сессии';return;}
+    const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+    const a=el('a');a.href=url;a.download='Aybolit-session-'+data.startedAt.replace(/[:.]/g,'-')+'.json';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  });
+  $('clearLog').addEventListener('click',()=>{
+    controller.journal.clear();
+    if(controller.running&&settings.diagnosticLog)controller.journal.start(settings,controller.character,controller.dry,true);
+    $('logStatus').textContent='Журнал очищен';
+  });
+  const flushJournal=()=>{if(controller.journal?.active)controller.journal.end('pagehide');};
+  window.addEventListener('pagehide',flushJournal);
   function syncFields(){for(const {k,input,kind} of controls){if(kind==='number')input.value=settings[k];else input.checked=kind==='skill'?settings.skills[k]:settings[k];}}
   syncFields();$('reset').addEventListener('click',()=>apply(C.DEFAULTS));$('toggle').addEventListener('click',()=>{if(controller.running)controller.stop();else controller.start($('dry').checked);render();});
   $('fold').addEventListener('click',()=>{$('window').hidden=true;$('mini').hidden=false;});let miniDragged=false;$('mini').addEventListener('click',()=>{if(miniDragged){miniDragged=false;return;}$('mini').hidden=true;$('window').hidden=false;clampWindow();});
@@ -98,7 +114,7 @@
   const mini=$('mini');let miniDrag=null;mini.addEventListener('pointerdown',e=>{miniDragged=false;const r=host.getBoundingClientRect();miniDrag={x:e.clientX,y:e.clientY,dx:e.clientX-r.left,dy:e.clientY-r.top};mini.setPointerCapture(e.pointerId);});mini.addEventListener('pointermove',e=>{if(!miniDrag)return;if(Math.hypot(e.clientX-miniDrag.x,e.clientY-miniDrag.y)<4&&!miniDragged)return;miniDragged=true;host.style.right='auto';host.style.left=Math.max(0,Math.min(innerWidth-host.offsetWidth,e.clientX-miniDrag.dx))+'px';host.style.top=Math.max(0,Math.min(innerHeight-40,e.clientY-miniDrag.dy))+'px';});mini.addEventListener('pointerup',()=>miniDrag=null);mini.addEventListener('pointercancel',()=>miniDrag=null);
   for(const event of ['keydown','keyup','keypress','mousedown','mouseup','click','dblclick','pointerdown','pointerup','wheel','contextmenu'])shadow.addEventListener(event,e=>e.stopPropagation());
   const uiTimer=setInterval(render,250);
-  const dispose=()=>{clearInterval(uiTimer);sizeObserver.disconnect();window.removeEventListener('resize',clampWindow);controller.stop();host.remove();delete window.__BishopHelperPanel;};
+  const dispose=()=>{clearInterval(uiTimer);sizeObserver.disconnect();window.removeEventListener('resize',clampWindow);window.removeEventListener('pagehide',flushJournal);controller.stop();host.remove();delete window.__BishopHelperPanel;};
   window.__BishopHelperPanel={dispose,controller};
   render();
 })();

@@ -75,6 +75,7 @@
       leaderAvailable:leaderId!==me.objectId&&Boolean(member&&member.curHp>0&&leader?.objectId===leaderId&&leader.isRemoved===false&&!leader.isDead&&leader.actor),
       followingLeader:Boolean(leader?.actor&&state?.desired?.actor===leader.actor),
       desiredActor:state?.desired?.actor??null,locomotion:state?.locomotion===true,
+      distance:distance(pos,leader?.actor?.position??leader?.position),
       positionValid:!!pos&&[pos.x,pos.y,pos.z].every(finite)};
   }
   class Adapter {
@@ -103,14 +104,14 @@
         // Only a currently present, non-removed world actor is a valid spatial target.
         const actor = n.actors.objects?.get?.(p.objectId);
         const live = actor?.objectId===p.objectId && actor.isRemoved===false;
-        group.push(vitals(p,false,live?distance(me,actor.position):null,live?actor:undefined));
+        group.push(vitals(p,false,live?distance(n.deps?.render?.player?.position??me,actor.actor?.position??actor.position):null,live?actor:undefined));
       }
       let strings;
       try { strings=n.ui?.getStrings?.(); } catch { /* game resources may still be loading */ }
       // Status UI is authoritative for effects; unknown data is not an empty list.
       const ui=n.ui, infos=strings?.skillInfos;
-      const readEffects=arr=>Array.isArray(arr)&&infos?arr.flatMap(x=>{
-        const category=C.classify(x,infos[x?.id+':'+x?.level]);
+      const readEffects=arr=>Array.isArray(arr)?arr.flatMap(x=>{
+        const category=C.classify(x,infos?.[x?.id+':'+x?.level]);
         return category?[{id:x.id,level:x.level,duration:x.duration,category}]:[];
       }):null;
       const own=ui?.abnormalStatusWnd;
@@ -122,7 +123,12 @@
         return i?.isDebuff===true&&(/sleep|petrif|medusa|stun|shock|heroic grandeur|сон|окамен|медуз|оглуш/i.test(i.name||''));
       })===true;
       const rows=ui?.partyWnd?.arrMembers;
-      for(const p of group.slice(1))p.effects=readEffects(Array.isArray(rows)?rows.find(r=>r.member?.objectId===p.id)?.arrEffects:null);
+      for(const p of group.slice(1)){
+        const row=Array.isArray(rows)?rows.find(r=>r.member?.objectId===p.id):null;
+        const networkEffects=n.community?.partyEffects?.get?.(p.id);
+        const fallback=Array.isArray(networkEffects)&&networkEffects.every(x=>finite(x?.id)&&finite(x?.level))?networkEffects:null;
+        p.effects=readEffects(Array.isArray(row?.arrEffects)?row.arrEffects:fallback);
+      }
       const skills={};
       for (const [k,d] of Object.entries(SKILLS)) {
         const level = u.knownSkills.get(d.id), learned=n.items.skills.get(d.id);
@@ -150,7 +156,7 @@
         castSpd:me.castSpd, shots:blessedShotState(n,strings), ore:itemCount(inv,ITEMS.ore), potions:itemCount(inv,ITEMS.mana), holyWater:itemCount(inv,ITEMS.holyWater),
         potionObjectId:pot?.objectId??null,potionCooldown:itemCooldown(n.items.sharedItemReuse,ITEMS.mana,this.now()),potionReceived:pc?.receivedAt??null};
     }
-    select(s,id) { s.network.requestPartyMemberAction(id,false,false); }
+    select(s,id) { if(s.network.getTargetId()!==id)s.network.requestPartyMemberAction(id,false,false); }
     cast(s,id) { s.network.combat.useSkill(id); }
     drink(s) { s.network.useItem(s.potionObjectId); }
     startFollow(s,id) {
@@ -158,7 +164,7 @@
       const n=s.network, current=this.identity(), me=n.actors?.userInfo;
       if(current.network!==n||current.character!==s.self.id||!n.actors.inWorld||!me||me.curHp<=0||me.isAlikeDead||me.isDead)return false;
       const f=followState(n,me);
-      if(!inParty(n,me.objectId)||f.teleporting||f.generation!==s.follow.generation||f.leaderId!==id||!f.leaderAvailable||!f.positionValid)return false;
+      if(!inParty(n,me.objectId)||f.teleporting||f.generation!==s.follow.generation||f.leaderId!==id||!f.leaderAvailable||!f.positionValid||f.locomotion||f.desiredActor)return false;
       n.requestPartyMemberAction(id,false,false);
       n.requestPartyMemberAction(id,false,false);
       return true;
@@ -231,10 +237,11 @@
         else delete combat.readAttackHit;
       };
     }
-    sendAttackAlert(s) {
+    sendAttackAlert(s) { return this.sendPartyAlert(s,ATTACK_MESSAGE); }
+    sendPartyAlert(s,message) {
       const n=s.network, current=this.identity(), me=n.actors?.userInfo, g=n.session?.game;
       if(current.network!==n||current.character!==s.self.id||!n.actors?.inWorld||!me||me.curHp<=0||me.isDead||me.isAlikeDead||!inParty(n,me.objectId)||typeof g?.requestL2wChannelSay!=='function')return false;
-      g.requestL2wChannelSay(4,ATTACK_MESSAGE,0);
+      g.requestL2wChannelSay(4,message,0);
       return true;
     }
     enableShots(s) {
@@ -245,6 +252,78 @@
     }
   }
   const POLL=50, TARGET_TIMEOUT=1800, START_TIMEOUT=2200, POTION_TIMEOUT=1800, HP_TIMEOUT=450, RETRY_TIMEOUT=1800, SHOT_RETRY=5000;
+  // Per-tab journal, survives F5. No time-based truncation; storage errors are visible
+  // and recording continues in memory. No game objects, packets, credentials or chat history.
+  class Journal {
+    constructor(storage){
+      this.storage=storage;this.active=false;this.data=null;this.lastSample=-Infinity;this.lastFingerprint=null;this.lastStateAt=-Infinity;this.persisted=0;this.storageError=false;
+    }
+    get store(){try{return this.storage??globalThis.sessionStorage;}catch{return null;}}
+    get key(){return 'aybolit-diagnostic-v1';}
+    clear(){
+      const st=this.store;
+      try{if(st){for(let i=st.length-1;i>=0;i--){const k=st.key(i);if(k===this.key||k?.startsWith(this.key+':'))st.removeItem(k);}}}catch{this.storageError=true;}
+      this.data=null;this.persisted=0;this.active=false;
+    }
+    start(settings,character,dry,partial){
+      this.clear();this.storageError=false;this.active=true;this.lastSample=-Infinity;this.lastFingerprint=null;this.lastStateAt=-Infinity;
+      this.data={schema:1,version:'0.1.10',character,dry,startedAt:new Date().toISOString(),partial,endedAt:null,events:[]};
+      this.add('start',{settings});this.flush();
+    }
+    resume(settings,character,dry){
+      if(!this.data||this.data.character!==character){this.start(settings,character,dry,true);return;}
+      this.active=true;this.data.endedAt=null;this.data.partial=true;this.lastSample=-Infinity;
+      this.add('recording-resumed',{settings});this.flush();
+    }
+    add(type,data={}){
+      if(!this.active)return;
+      this.data.events.push(JSON.parse(JSON.stringify({time:new Date().toISOString(),type,...data})));
+    }
+    flush(){
+      if(!this.data||this.storageError||this.persisted===this.data.events.length)return;
+      try{
+        const st=this.store;if(!st)throw new Error('storage unavailable');
+        const entries=this.data.events;
+        // Only rewrite the current unfinished chunk, never the entire session.
+        for(let i=Math.floor(this.persisted/64)*64;i<entries.length;i+=64)
+          st.setItem(this.key+':'+Math.floor(i/64),JSON.stringify(entries.slice(i,i+64)));
+        const {events,...meta}=this.data;
+        st.setItem(this.key,JSON.stringify({...meta,count:entries.length}));
+        this.persisted=entries.length;
+      }catch{this.storageError=true;}
+    }
+    end(reason){
+      if(!this.active)return;
+      if(reason==='recording-disabled')this.data.partial=true;
+      this.add('end',{reason});this.data.endedAt=new Date().toISOString();this.active=false;this.flush();
+    }
+    snapshot(s,c,t,choose){
+      if(!this.active||t-this.lastSample<1000)return;
+      this.lastSample=t;
+      const decision=choose(), f=s.follow;
+      const state={
+        thresholds:c.config,active:[...c.active],settling:[...c.settling.keys()],blocked:[...c.blocked],
+        group:s.group.map(p=>({id:p.id,name:p.name,hp:p.hp,maxHp:p.maxHp,mp:p.mp,maxMp:p.maxMp,distance:p.distance,dead:p.dead,effects:p.effects??null,magicBlocked:!!p.magicBlocked})),
+        skills:Object.fromEntries(Object.entries(s.skills).map(([k,v])=>[k,{level:v.level,ready:v.ready,cooldown:v.cooldown,mp:v.mp}])),
+        resources:{ore:s.ore,holyWater:s.holyWater,potions:s.potions,potionCooldown:s.potionCooldown,shots:s.shots},
+        target:s.target,cast:s.cast,phase:c.pending?.phase??null,pending:c.pending?.action?.key??null,
+        decision:decision?{key:decision.key,targetId:decision.targetId,reason:decision.reason,affected:decision.affected}:null,
+        follow:f?{leaderId:f.leaderId,distance:f.distance,available:f.leaderAvailable,following:f.followingLeader,otherActor:!!f.desiredActor&&!f.followingLeader,moving:f.locomotion,teleporting:f.teleporting,suspended:!!c.followRun?.suspended}:null,
+        oath:s.oath,oathPhase:c.oathCast?.phase??c.oathQueue?.phase??null,status:c.status
+      };
+      const fingerprint=JSON.stringify(state);
+      if(fingerprint!==this.lastFingerprint||t-this.lastStateAt>=15000){this.lastFingerprint=fingerprint;this.lastStateAt=t;this.add('state',{t,...state});}
+      this.flush();
+    }
+    export(){
+      if(this.data){if(this.active)this.flush();return {...this.data,recording:this.active,storageError:this.storageError};}
+      try{
+        const st=this.store,meta=JSON.parse(st?.getItem(this.key)??'null');if(!meta)return null;
+        const events=[];for(let i=0;i<Math.ceil(meta.count/64);i++)events.push(...JSON.parse(st.getItem(this.key+':'+i)||'[]'));
+        return {...meta,events,recording:false,interrupted:!meta.endedAt,storageError:events.length!==meta.count};
+      }catch{return null;}
+    }
+  }
   class Controller {
     constructor(adapter,settings=C.DEFAULTS,now=nowDefault,rng=Math.random) {
       this.adapter=adapter;this.settings=C.config(settings);this.rng=rng;this.config=C.cycleConfig(this.settings,rng);this.now=now;
@@ -254,14 +333,19 @@
       this.followRun=null;this.followStop=null;this.followStopTimer=null;this.autoTimer=true;
       this.oathCleanup=null;this.oathToken=null;this.oathQueue=null;this.oathCast=null;this.oathSeen=null;
       this.hitCleanup=null;this.hitToken=null;this.hitPending=null;this.lastHit=-Infinity;this.lastAlert=-Infinity;
-      this.pending=null;this.last=null;this.shotRequests=new Map();this.shotNotice='';this.logs=[];this.status='Остановлен';this.timer=null;this.errors=0;
+      this.resourceNotices=new Map();this.journal=new Journal();this.pending=null;this.last=null;this.shotRequests=new Map();this.shotNotice='';this.logs=[];this.status='Остановлен';this.timer=null;this.errors=0;
     }
-    log(line) { this.logs.unshift({time:new Date().toLocaleTimeString('ru-RU'),line}); if(this.logs.length>35)this.logs.length=35; }
+    log(line) { if(this.journal.active)this.journal.add('event',{line}); }
     setConfig(settings) {
       const old=this.settings;this.settings=C.config(settings);
       // Changing an unrelated setting must not select new thresholds mid-cycle.
       this.config=C.cycleConfig(this.settings,this.rng,this.config,[]);
       this.config.groupContinuing=this.groupContinuing;
+      if(this.running&&old.diagnosticLog!==this.settings.diagnosticLog){
+        if(this.settings.diagnosticLog)this.journal.resume(this.settings,this.character,this.dry);
+        else this.journal.end('recording-disabled');
+      }
+      if(this.journal.active)this.journal.add('settings',{settings:this.settings,thresholds:this.config});
       if(!this.running||this.dry)return;
       if(old.followLeader!==this.settings.followLeader){
         if(this.settings.followLeader){this.clearFollowStop();this.followRun=null;}
@@ -288,7 +372,9 @@
       else {clearInterval(this.followStopTimer);this.followStopTimer=null;}
       this.followRun=null;this.autoTimer=autoTimer;
       this.config=C.cycleConfig(this.settings,this.rng);this.cycleHadCare=false;this.groupContinuing=false;
-      this.effects=new C.Effects();this.prayerDue=0;this.running=true;this.dry=dry;this.game=s.game;this.network=s.network;this.character=s.self.id;this.active=new Set();this.loss.clear();this.blocked.clear();this.settling.clear();this.pending=null;this.errors=0;this.last=s;this.shotRequests.clear();this.shotNotice='';
+      this.effects=new C.Effects();this.prayerDue=0;this.running=true;this.dry=dry;this.game=s.game;this.network=s.network;this.character=s.self.id;this.active=new Set();this.loss.clear();this.blocked.clear();this.settling.clear();this.pending=null;this.errors=0;this.last=s;this.logs=[];this.shotRequests.clear();this.shotNotice='';
+      this.resourceNotices.clear();this.journal.data=null;this.journal.persisted=0;
+      if(this.settings.diagnosticLog)this.journal.start(this.settings,this.character,dry,false);
       this.log(dry?'Симуляция: команды не отправляются':'Лечение включено');
       this.status=dry?'Симуляция':'Активен';
       this.syncHitHook();this.syncOathHook();
@@ -300,7 +386,7 @@
       clearInterval(this.timer);this.timer=null;this.running=false;
       this.detachHitHook();this.detachOathHook();this.oathCast=null;
       if(wasRunning&&!this.dry)this.requestFollowStop();
-      this.pending=null;this.settling.clear();this.active.clear();this.blocked.clear();this.status=reason;this.log(reason);
+      this.pending=null;this.settling.clear();this.active.clear();this.blocked.clear();this.status=reason;this.log(reason);if(wasRunning)this.journal.end(reason);
       if(this.followStop&&this.autoTimer&&!this.followStopTimer)this.followStopTimer=setInterval(()=>this.drainFollowStop(),POLL);
     }
     detachOathHook(){
@@ -449,25 +535,49 @@
       if(r.id===null&&s.inParty&&f.leaderId!==s.self.id&&f.leaderId>0)r.id=f.leaderId;
     }
     maybeFollow(s){
-      const r=this.followRun,f=s.follow;
-      if(!this.settings.followLeader||!r||r.suspended||r.requested||this.followStop||!s.inParty||!f?.leaderAvailable||
-         f.leaderId!==r.id||r.id===s.self.id||f.teleporting||f.generation!==r.generation||!f.positionValid||
+      const r=this.followRun,f=s.follow,t=this.now();
+      if(!this.settings.followLeader||!r||r.suspended||this.followStop||!s.inParty||!f?.leaderAvailable||
+         f.leaderId!==r.id||r.id===s.self.id||f.teleporting||f.generation!==r.generation||!f.positionValid||!finite(f.distance)||
          this.pending||s.cast>0||s.self.magicBlocked||this.effects.for(s.self).some(e=>['paralysis','fear'].includes(e.category)))return false;
-      // A server-side Follow remains active when desired.actor becomes null.
-      // Issue the pair at most once per explicitly enabled session.
-      r.requested=true;
-      if(f.followingLeader){r.owned=true;return true;}
+      if(f.followingLeader){
+        r.owned=true;
+        if(f.distance<=300&&t>=(r.nextStop??0)){
+          r.nextStop=t+1800;r.nextAttempt=t+1800;
+          try{if(this.adapter.cancelFollow?.(s,r.id)){r.owned=false;this.log('Follow: остановка на дистанции 300');return true;}}catch{this.log('Follow: остановка не подтверждена');}
+        }
+        return false;
+      }
+      // Respect manual movement and any manually selected other actor until idle.
+      if(f.locomotion||f.desiredActor||f.distance<=350||t<(r.nextAttempt??0))return false;
+      r.nextAttempt=t+1800;
       try{
         if(this.adapter.startFollow?.(s,r.id)){r.owned=true;this.log('Follow: за лидером группы');return true;}
       }catch{this.log('Follow: команда не отправлена');}
       return false;
     }
+    resourceAlerts(s,t){
+      if(!this.settings.resourceAlert||this.dry||!s.inParty)return;
+      const c=this.config, known=k=>c.skills[k]&&s.skills[k]?.level>0;
+      const need=p=>C.alive(p)&&(this.active.has(p.id)||C.pct(p.hp,p.maxHp)<=c.start);
+      const mass=s.group.filter(p=>C.inRange(p,c.groupRange)&&(C.pct(p.hp,p.maxHp)<=c.groupStart||c.groupContinuing&&need(p)));
+      const alerts=[];
+      if(known('group')&&mass.length>=c.groupMin&&s.ore<4||known('major')&&s.ore<1&&s.group.some(p=>C.inRange(p,c.singleRange)&&need(p)))alerts.push(['ore','SPIRIT ORE']);
+      if(known('cleanse')&&s.holyWater<1&&s.group.some(p=>C.inRange(p,c.singleRange)&&this.effects.for(p).some(e=>['silence','doom','fear'].includes(e.category)||e.tries>=2)))alerts.push(['water',"EINHASAD'S HOLY WATER"]);
+      if(c.potion&&s.potions===0&&C.pct(s.self.mp,s.self.maxMp)<=c.potionMp)alerts.push(['mana','ЗЕЛИЙ МАНЫ']);
+      if(s.shots?.state==='empty')alerts.push(['shots:'+s.shots.itemId,'BLESSED SPIRITSHOT ('+s.shots.grade+'-GRADE)']);
+      for(const [key,name] of alerts){
+        if(t<(this.resourceNotices.get(key)??-Infinity))continue;
+        this.resourceNotices.set(key,t+60000);
+        const msg='=====НЕ ХВАТАЕТ '+name+'=====';
+        try{if(this.adapter.sendPartyAlert?.(s,msg))this.log('Чат группы: '+msg);}catch{this.log('Оповещение: чат недоступен');}
+      }
+    }
     fail(action,reason) {
-      this.log(reason); const t=this.now(); this.pending=null; if(action?.type!=='support')this.errors++;
+      this.log(reason); const t=this.now(); if(this.pending?.phase==='target'&&action?.targetId!=null)this.blocked.set('target:'+action.targetId,t+RETRY_TIMEOUT);this.pending=null; if(action?.type!=='support')this.errors++;
       if (action?.type==='heal'||action?.type==='support') this.blocked.set(action.key+':'+(action.targetId??'*'),t+(action.type==='support'?5000:RETRY_TIMEOUT));
       else this.blocked.set('potion',t+RETRY_TIMEOUT);
       this.status=reason;
-      if(this.errors>=5)this.stop('Остановлен: 5 неподтверждённых действий подряд');
+      // Individual failed requests are backed off; other patients remain eligible.
     }
     updateLoss(s,t) {
       const present=new Set(s.group.map(p=>p.id));
@@ -485,7 +595,7 @@
     }
     tick() {
       if(!this.running)return;
-      try { this.step(); } catch(e) { this.stop('Остановлен: ошибка клиента');this.log(String(e?.message??e)); }
+      try { this.step(); } catch(e) { if(this.journal.active)this.journal.add('error',{name:String(e?.name??'Error'),message:String(e?.message??e).replace(/https?:\/\/[^\s]+/g,'[url]').slice(0,500)});this.stop('Остановлен: ошибка клиента'); }
     }
     step() {
       const t=this.now(), s=this.adapter.capture();
@@ -521,11 +631,12 @@
         this.refreshActive(s);
       }
       const choose=()=>C.chooseAction(s,this.active,this.config,new Set(this.blocked.keys()),new Set(this.settling.keys()),this.effects,t,this.prayerDue);
+      if(this.journal.active)this.journal.snapshot(s,this,t,choose);
       if(this.dry){
         const a=choose();this.status=a?`Симуляция: ${SKILLS[a.key].name} — ${s.group.find(p=>p.id===a.targetId)?.name??a.reason}`:
           C.potionNeeded(s,this.config)?'Симуляция: зелье маны':'Симуляция: ожидание';return;
       }
-      this.flushHit(s,t);this.observeFollow(s);
+      this.flushHit(s,t);this.observeFollow(s);this.resourceAlerts(s,t);
       if(this.handleOathCast(s,t))return;
       const oathDue=this.oathDue(s,t);
       if(oathDue&&this.pending?.phase==='target')this.pending=null;
@@ -546,9 +657,11 @@
           if(a && a.targetId===s.target && s.cast===0){this.sendHeal(s,a,t);return;}
           // Situation changed while waiting; recompute, not a stale queued cast.
         }else if(t>=q.until)this.fail(q.action,'Цель не подтвердилась');
-        else {this.status='Выбор цели';return;}
+        else {const urgent=choose();const patient=s.group.find(p=>p.id===urgent?.targetId);
+          if(urgent&&(urgent.targetId===null||urgent.targetId!==q.action.targetId&&patient&&C.pct(patient.hp,patient.maxHp)<30)){this.pending=null;this.blocked.set('target:'+q.action.targetId,t+RETRY_TIMEOUT);this.log('Пересмотр цели: срочное действие');}
+          else {this.status='Выбор цели';return;}}
       } else if(q?.phase==='start'){
-        if(s.cast>0 && s.castStart!==q.gaugeBefore){if(q.action.key==='group'){this.groupContinuing=true;this.config.groupContinuing=true;}q.phase='casting';q.expectedEnd=t+s.cast;q.until=t+Math.max(30000,s.cast+5000);q.baseline=this.baseline(s,q.action);this.status=`Каст: ${SKILLS[q.action.key].name}`;return;}
+        if(s.cast>0 && s.castStart!==q.gaugeBefore){if(q.action.key==='group'){this.groupContinuing=true;this.config.groupContinuing=true;}q.phase='casting';this.log('Каст начат: '+SKILLS[q.action.key].name);q.expectedEnd=t+s.cast;q.until=t+Math.max(30000,s.cast+5000);q.baseline=this.baseline(s,q.action);this.status=`Каст: ${SKILLS[q.action.key].name}`;return;}
         const state=s.skills[q.action.key];
         // In a throttled tab a complete short cast may have happened between ticks.
         if(s.cast===0 && state?.cdStart!=null && state?.cdStart!==q.cdBefore && !['cleanse','purify','vitalize','prayer'].includes(q.action.key)){this.finish(s,q,t);}
@@ -575,7 +688,7 @@
       if(!a){if(this.maybeFollow(s)){this.status='Follow: за лидером группы';return;}
         this.status=s.self.magicBlocked||this.effects.for(s.self).some(e=>['silence','doom','fear','paralysis'].includes(e.category))?'Магия недоступна: дебаф':this.settling.size?'Уточняем результат лечения':this.active.size?'Ожидание доступного хила':'Группа здорова';return;}
       if(a.targetId!==null && s.target!==a.targetId){
-        this.pending={phase:'target',action:a,until:t+TARGET_TIMEOUT};this.adapter.select(s,a.targetId);this.status='Выбор цели';return;
+        this.pending={phase:'target',action:a,until:t+TARGET_TIMEOUT};this.log('Выбор цели: '+a.targetId);this.adapter.select(s,a.targetId);this.status='Выбор цели';return;
       }
       this.sendHeal(s,a,t);
     }
@@ -620,6 +733,7 @@
       this.adapter.cast(s,a.skillId);
       const target=s.group.find(p=>p.id===a.targetId);
       this.log(`${SKILLS[a.key].name}${target?' → '+target.name:' · '+a.reason}`);
+      if(this.journal.active)this.journal.add('cast-request',{skillId:a.skillId,key:a.key,targetId:a.targetId,affected:a.affected,reason:a.reason});
       this.status=`Запрос: ${SKILLS[a.key].name}`;
     }
     finish(s,q,t){
@@ -640,5 +754,5 @@
     }
     peek(){try{return this.adapter.capture();}catch{return null;}}
   }
-  return {Adapter,Controller,itemCount,itemCooldown,distance,blessedShotState,shotStatus,POLL};
+  return {Adapter,Controller,Journal,itemCount,itemCooldown,distance,blessedShotState,shotStatus,POLL};
 });

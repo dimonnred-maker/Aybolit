@@ -19,7 +19,7 @@ test('Start at or below 80%, keep healing through 89%, stop at 95%',()=>{
  let s=snapshot([person(1,5000),person(2,4450)]);assert.equal(decide(s,a).key,'major');
  a=C.updateActive([person(1,5000),person(2,4750)],a,conf);assert(!a.has(2));assert.equal(decide(snapshot([person(1,5000),person(2,4750)]),a),null);
 });
-test('Single urgent patient gets quick heal',()=>{let s=snapshot([person(1,4000),person(2,1700)]);assert.equal(decide(s).key,'battle');});
+test('Single urgent patient gets quick heal',()=>{let s=snapshot([person(1,5000),person(2,1700)]);assert.equal(decide(s).key,'battle');});
 test('Heals self if most injured',()=>{let s=snapshot([person(1,3000),person(2,5000)]);assert.equal(decide(s).targetId,1);});
 test('Major group on two wounded patients',()=>{let s=snapshot([person(1,4000),person(2,4000)]);assert.equal(decide(s).key,'group');});
 test('Mass healing includes bishop and ignores out-of-range members',()=>{let s=snapshot([person(1,4000),person(2,4000,5000,{distance:741}),person(3,4000,5000,{distance:730})]);let a=decide(s);assert.equal(a.key,'group');assert.deepEqual(a.affected,[1,3]);});
@@ -114,10 +114,10 @@ test('Major at exactly 80%, battle at exactly 65%, major just above 65%',()=>{
   assert.equal(decide(snapshot([person(1,5000),person(2,3250)])).key,'battle');
   assert.equal(decide(snapshot([person(1,5000),person(2,3251)])).key,'major');
 });
-test('Group at exactly 80% for two, not one, urgent single gets priority',()=>{
+test('Group at exactly 80% for two, not one, mass beats noncritical singles',()=>{
   assert.equal(decide(snapshot([person(1,4000),person(2,4000)])).key,'group');
   assert.equal(decide(snapshot([person(1,4001),person(2,4000)])).key,'major');
-  assert.equal(decide(snapshot([person(1,4000),person(2,3250)])).key,'battle');
+  assert.equal(decide(snapshot([person(1,4000),person(2,3250)])).key,'group');
 });
 // Synthetic movement and teleport fixture; no real client or network commands.
 function liveFixture(){
@@ -360,7 +360,7 @@ test('Restore Life 30–40 inclusive selection and prior custom settings preserv
  assert.equal(C.sampleThreshold(c,'restoreDeficit',()=>0),30);assert.equal(C.sampleThreshold(c,'restoreDeficit',()=>.9999),40);
  assert.equal(c.start,81);assert.equal(c.startMax,89);assert.equal(c.groupMin,3);
 });
-const followSnapshot=(extra={})=>snapshot(undefined,{inParty:true,follow:{leaderId:2,generation:1,leaderAvailable:true,followingLeader:false,desiredActor:null,locomotion:false,teleporting:false,positionValid:true},...extra});
+const followSnapshot=(extra={})=>snapshot(undefined,{inParty:true,follow:{leaderId:2,generation:1,leaderAvailable:true,distance:450,followingLeader:false,desiredActor:null,locomotion:false,teleporting:false,positionValid:true},...extra});
 function supportFake(s,settings={}){
   let t=0,hit=null;
   const calls=[];
@@ -380,14 +380,18 @@ test('0.1.8 optional features are off by default and persisted strictly as boole
  assert.equal(c.followLeader,true);assert.equal(c.attackAlert,true);assert.equal(c.start,81);assert.equal(c.groupMin,3);
  assert.equal(C.config({followLeader:'true',attackAlert:1}).followLeader,false);assert.equal(C.config({attackAlert:1}).attackAlert,false);
 });
-test('Follow starts once, waits at leader, no duplicate after movement, heal or self-target',()=>{
+test('Follow resumes after manual movement and healing, stops at 300, restarts above 350',()=>{
  const f=supportFake(followSnapshot(),{followLeader:true});f.ctrl.start(false,false);f.step();
  assert.deepEqual(f.calls,[['follow',2]]);
- f.s.follow.followingLeader=true;f.step();f.s.follow.followingLeader=false;f.step(10000);
- f.s.group[1].hp=3500;f.step();assert.deepEqual(f.calls,[['follow',2],['cast',1401]]);
- f.s.cast=3000;f.s.castStart=100;f.step();f.s.cast=0;f.s.group[1].hp=5000;f.step(3000);f.step(10000);
- assert.deepEqual(f.calls,[['follow',2],['cast',1401]]);
- f.ctrl.stop();assert.deepEqual(f.calls.at(-1),['stopFollow',2]);f.ctrl.stop();assert.equal(f.calls.filter(x=>x[0]==='stopFollow').length,1);
+ f.s.follow.followingLeader=true;f.step();f.s.follow.followingLeader=false;f.s.follow.locomotion=true;f.step(10000);
+ assert.equal(f.calls.length,1);
+ f.s.follow.locomotion=false;f.step();assert.deepEqual(f.calls.at(-1),['follow',2]);
+ f.s.group[1].hp=3500;f.step();assert.deepEqual(f.calls.at(-1),['cast',1401]);
+ f.s.cast=3000;f.s.castStart=100;f.step();f.s.cast=0;f.s.group[1].hp=5000;f.step(3000);assert.deepEqual(f.calls.at(-1),['follow',2]);
+ f.s.follow.followingLeader=true;f.s.follow.distance=300;f.step();assert.deepEqual(f.calls.at(-1),['stopFollow',2]);
+ f.s.follow.followingLeader=false;f.s.follow.distance=350;const count=f.calls.length;f.step(2000);assert.equal(f.calls.length,count);
+ f.s.follow.distance=351;f.step();assert.deepEqual(f.calls.at(-1),['follow',2]);
+ f.ctrl.stop();assert.deepEqual(f.calls.at(-1),['stopFollow',2]);
 });
 test('Follow defers to Prayer, healing and healing cast; native movement is not stopped during spells',()=>{
  const f=supportFake(followSnapshot(),{followLeader:true});
@@ -575,5 +579,37 @@ test('Real Oath observer only accepts current party leader and exact skill, pres
  assert.equal(combat.stopSkill(2),456);combat.stopSkill(1);assert.equal(seen.length,2);
  assert.deepEqual(seen[0],oathEvent());assert.equal(seen[1].type,'stop');restore();
  assert(!Object.hasOwn(combat,'startServerSkill'));assert(!Object.hasOwn(combat,'stopSkill'));assert.equal(calls.length,5);
+});
+test('Major Group Heal beats ordinary Battle Heal for multiple hurt members',()=>{
+ const s=snapshot([person(1,5000),person(2,3000),person(3,3950)]);
+ assert.equal(decide(s).skillId,1402);
+ s.group[1].hp=1000;s.skills.balance.ready=false;assert.equal(decide(s).skillId,1218);
+ s.skills.battle.ready=false;assert.equal(decide(s).skillId,1401);
+});
+test('Silence known ID survives dictionary omission; cure before noncritical battle',()=>{
+ assert.equal(C.classify({id:1064,level:99},undefined),'silence');
+ const s=support(snapshot([person(1,5000),person(2,3000,5000,{effects:[effect(1064,'silence')]})]),'cleanse');
+ assert.equal(policy(s).key,'cleanse');
+ const tracker=new C.Effects();tracker.update(s.group);const a=policy(s,tracker);tracker.complete(a,0);
+ assert.notEqual(policy(s,tracker,1000)?.key,'cleanse');assert.equal(policy(s,tracker,4000).key,'cleanse');
+});
+test('Resource alerts independent, party only, repeat no faster than 60 seconds',()=>{
+ const s=followSnapshot({ore:3,holyWater:0,potions:0,shots:{state:'empty',grade:'S',itemId:3952}});
+ s.group[0].hp=3900;s.group[0].mp=2000;s.group[1].hp=3900;s.group[1].effects=[effect(1064,'silence')];
+ const f=supportFake(s,{resourceAlert:true});f.a.sendPartyAlert=(_,msg)=>{f.calls.push(['resource',msg]);return true;};
+ f.ctrl.start(false,false);f.step();assert.equal(f.calls.filter(x=>x[0]==='resource').length,4);
+ f.step(500);assert.equal(f.calls.filter(x=>x[0]==='resource').length,4);
+ f.step(60000);assert.equal(f.calls.filter(x=>x[0]==='resource').length,8);
+ s.inParty=false;f.step(60000);assert.equal(f.calls.filter(x=>x[0]==='resource').length,8);
+});
+test('Diagnostic journal opt-in, complete session, chunks, reload, immutable snapshots, no recording after stop',()=>{
+ const {Journal}=require('../client.js');const m=new Map();const st={get length(){return m.size;},key:i=>[...m.keys()][i],setItem:(k,v)=>m.set(k,v),getItem:k=>m.get(k)??null,removeItem:k=>m.delete(k)};
+ const j=new Journal(st);j.add('not-recorded');assert.equal(m.size,0);
+ j.start(conf,1,false,false);const obj={x:1};j.add('test',obj);obj.x=2;
+ for(let i=0;i<150;i++)j.add('event',{i});j.end('off');const before=m.size;j.add('off');
+ const data=new Journal(st).export();assert.equal(data.events.length,153);assert.equal(data.events[1].x,1);assert.equal(data.events.at(-1).reason,'off');assert.equal(m.size,before);
+ j.clear();assert.equal(new Journal(st).export(),null);
+ const f=fake(snapshot(),{...conf,diagnosticLog:false});f.ctrl.journal=new Journal(st);f.ctrl.start(false,false);f.step();f.ctrl.stop();assert.equal(m.size,0);
+ f.ctrl.setConfig({...conf,diagnosticLog:true});f.ctrl.start(false,false);f.step();f.s.group[1].hp=4900;f.step(1000);f.ctrl.stop();assert.equal(f.ctrl.journal.export().events.filter(e=>e.type==='state').length,2);
 });
 console.log(`\n${passed} checks passed`);

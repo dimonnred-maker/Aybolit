@@ -52,7 +52,7 @@ const fs=require('node:fs');const os=require('node:os');const path=require('node
  assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('bishop-helper-v01-settings')).finish),94);
  await panel.getByRole('checkbox',{name:'Следовать за лидером группы'}).check();
  await panel.getByRole('checkbox',{name:'Сообщать об атаке на бишопа'}).check();
- await page.evaluate(()=>window.mockCalls.length=0);
+ await page.evaluate(()=>{window.mockCalls.length=0;window.mockClient.n.actors.objects.get(20).position.x=450;});
  await panel.getByRole('button',{name:'Включить'}).click();await page.waitForTimeout(300);
  assert.deepEqual(await page.evaluate(()=>window.mockCalls),[['target',20],['target',20]]);
  await page.evaluate(()=>window.mockClient.n.combat.readAttackHit({targetObjectId:10,damage:100,isMiss:false}));

@@ -33,7 +33,7 @@ PASS Auto-shot request precedes urgent heal without fixed wait
 PASS Empty shots never block healing; dry run never requests auto-shot
 PASS Current cast defers enabling auto-shot, then new weapon grade selects new ID
 PASS Major at exactly 80%, battle at exactly 65%, major just above 65%
-PASS Group at exactly 80% for two, not one, urgent single gets priority
+PASS Group at exactly 80% for two, not one, mass beats noncritical singles
 PASS Live distance changes each capture, never uses stale party coordinates
 PASS Unknown, removed, wrong-ID and invalid actors cannot be spatial targets
 PASS Member alone teleports and returns; no cast until live actor reappears
@@ -67,7 +67,7 @@ PASS Cure uses same target confirmation and gauge; no second action until cast e
 PASS Vitalize as useful HP heal remains available after removal attempts exhausted
 PASS Restore Life 30–40 inclusive selection and prior custom settings preserved
 PASS 0.1.8 optional features are off by default and persisted strictly as booleans
-PASS Follow starts once, waits at leader, no duplicate after movement, heal or self-target
+PASS Follow resumes after manual movement and healing, stops at 300, restarts above 350
 PASS Follow defers to Prayer, healing and healing cast; native movement is not stopped during spells
 PASS Follow off, dry run, outside party, self leader, invisible leader and teleport loading have no start commands
 PASS Leader change suspends without switching; new checkbox cycle starts new leader only explicitly
@@ -91,9 +91,15 @@ PASS Oath skip for cooldown, unknown skill, combat, mana, movement; no delayed r
 PASS Oath ignores dry, off, nonleader, other skill, changed party and teleport generation
 PASS Oath toggle off cancels pending, but never interrupts own already started cast
 PASS Real Oath observer only accepts current party leader and exact skill, preserves original semantics
+PASS Major Group Heal beats ordinary Battle Heal for multiple hurt members
+PASS Silence known ID survives dictionary omission; cure before noncritical battle
+PASS Resource alerts independent, party only, repeat no faster than 60 seconds
+PASS Diagnostic journal opt-in, complete session, chunks, reload, immutable snapshots, no recording after stop
 
-93 checks passed
+97 checks passed
 PASS compact panel, static reference, collapsed sections, controls, saved settings and safe reload (DOM mock)
-PASS actual 0.1.9 payload: SHA-256 and 0.1.8 -> 0.1.9 startup update
+PASS actual 0.1.10 payload: SHA-256 and 0.1.9 -> 0.1.10 startup update
 PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures
 Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.
+PASS syntax and source bundle
+NOT RUN Chromium integration: executable /usr/lib/chromium/chromium missing
