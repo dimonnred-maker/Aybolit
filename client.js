@@ -64,6 +64,49 @@
     const members=n?.community?.partyMembers;
     return members instanceof Map && [...members.values()].some(p=>p?.objectId>0&&p.objectId!==id);
   }
+  const TANK_TEXTURE='L2UI_CH3.PartyWnd.party_styleicon3_3';
+  const TANK_MESSAGE='=====НЕ УКАЗАН ОСНОВНОЙ ТАНК=====';
+  // Read the actual role icon, not the character's name, party position or leader.
+  // Unknown/unrendered rows must not turn a partial roster into a single tank.
+  function readPartyTanks(n,selfId){
+    const unknown={complete:false,tanks:[]};
+    try{
+      const members=n?.community?.partyMembers;
+      if(!(members instanceof Map))return unknown;
+      const party=[...members.values()].filter(p=>p?.objectId>0&&p.objectId!==selfId);
+      if(!party.length)return {complete:true,tanks:[]};
+      const wnd=n.ui?.partyWnd, rows=wnd?.arrMembers;
+      if(!Array.isArray(rows)||typeof wnd.rows?.get!=='function')return unknown;
+      const tanks=[];let complete=true;
+      for(const p of party){
+        const row=rows.find(r=>r?.member?.objectId===p.objectId&&r.member.classId===p.classId);
+        const extra=row&&wnd.rows.get(row), data=extra?.classIcon?.dataset;
+        // The dataset is refreshed even before the texture loads. Ignore stale
+        // class IDs when a member changes class or a party row is reused.
+        const texture=data?.classId!=null
+          ?(String(p.classId)===data.classId?data.texture:null)
+          :extra?.classTexture;
+        if(typeof texture!=='string'||!texture||!p.name){complete=false;continue;}
+        if(texture===TANK_TEXTURE)tanks.push({id:p.objectId,name:p.name});
+      }
+      return {complete,tanks};
+    }catch{return unknown;}
+  }
+  function resolveMainTank(roster,nick=''){
+    const tanks=roster?.tanks??[];
+    if(tanks.length===1&&roster.complete)return {status:'auto',tank:tanks[0]};
+    if(tanks.length>=2){
+      const name=String(nick).trim().toLowerCase();
+      const matches=name?tanks.filter(p=>p.name.toLowerCase()===name):[];
+      if(matches.length===1)return {status:'manual',tank:matches[0]};
+      return {status:name?'invalid':'ambiguous',tank:null};
+    }
+    return {status:roster?.complete?'none':'unknown',tank:null};
+  }
+  function tankStatus(selection){
+    if(selection.tank)return 'Основной танк: '+selection.tank.name;
+    return {ambiguous:'Несколько танков — укажи ник',invalid:'Ник не совпадает с танком в группе',none:'Танк не найден',unknown:'Ожидаем данные ролей группы'}[selection.status]??'Ожидаем данные ролей группы';
+  }
   function followState(n,me){
     const leaderId=n.community?.partyLeaderId, self=n.actors?.objects?.get?.(me.objectId);
     const leader=n.actors?.objects?.get?.(leaderId), member=n.community?.partyMembers?.get?.(leaderId);
@@ -152,7 +195,7 @@
         inCombat:me.isInCombat!==false,mp:finite(oathInfo?.mpConsume)?oathInfo.mpConsume:0};
       const inv=n.items.inventory, pot=[...inv.values()].find(i=>i.itemId===ITEMS.mana && i.count>0);
       const pc=n.items.sharedItemReuse.get(ITEMS.mana);
-      return {game:g,network:n, self:group[0],group,skills,oath,inParty:inParty(n,me.objectId),follow:followState(n,me),cast,castStart:gauge?.startedAt??null,target:n.getTargetId(),
+      return {game:g,network:n, self:group[0],group,skills,oath,tankRoster:readPartyTanks(n,me.objectId),inParty:inParty(n,me.objectId),follow:followState(n,me),cast,castStart:gauge?.startedAt??null,target:n.getTargetId(),
         castSpd:me.castSpd, shots:blessedShotState(n,strings), ore:itemCount(inv,ITEMS.ore), potions:itemCount(inv,ITEMS.mana), holyWater:itemCount(inv,ITEMS.holyWater),
         potionObjectId:pot?.objectId??null,potionCooldown:itemCooldown(n.items.sharedItemReuse,ITEMS.mana,this.now()),potionReceived:pc?.receivedAt??null};
     }
@@ -267,7 +310,7 @@
     }
     start(settings,character,dry,partial){
       this.clear();this.storageError=false;this.active=true;this.lastSample=-Infinity;this.lastFingerprint=null;this.lastStateAt=-Infinity;
-      this.data={schema:1,version:'0.1.12',character,dry,startedAt:new Date().toISOString(),partial,endedAt:null,events:[]};
+      this.data={schema:1,version:'0.1.13',character,dry,startedAt:new Date().toISOString(),partial,endedAt:null,events:[]};
       this.add('start',{settings});this.flush();
     }
     resume(settings,character,dry){
@@ -309,7 +352,7 @@
         target:s.target,cast:s.cast,phase:c.pending?.phase??null,pending:c.pending?.action?.key??null,
         decision:decision?{key:decision.key,targetId:decision.targetId,reason:decision.reason,affected:decision.affected}:null,
         follow:f?{leaderId:f.leaderId,distance:f.distance,available:f.leaderAvailable,following:f.followingLeader,otherActor:!!f.desiredActor&&!f.followingLeader,moving:f.locomotion,teleporting:f.teleporting,suspended:!!c.followRun?.suspended}:null,
-        oath:s.oath,oathPhase:c.oathCast?.phase??c.oathQueue?.phase??null,status:c.status
+        mainTank:resolveMainTank(s.tankRoster,c.tankName),oath:s.oath,oathPhase:c.oathCast?.phase??c.oathQueue?.phase??null,status:c.status
       };
       const fingerprint=JSON.stringify(state);
       if(fingerprint!==this.lastFingerprint||t-this.lastStateAt>=15000){this.lastFingerprint=fingerprint;this.lastStateAt=t;this.add('state',{t,...state});}
@@ -333,6 +376,7 @@
       this.followRun=null;this.followStop=null;this.followStopTimer=null;this.autoTimer=true;
       this.oathCleanup=null;this.oathToken=null;this.oathQueue=null;this.oathCast=null;this.oathSeen=null;
       this.hitCleanup=null;this.hitToken=null;this.hitPending=null;this.lastHit=-Infinity;this.lastAlert=-Infinity;
+      this.tankName='';this.tankAlertSent=false;this.tankAlertNext=-Infinity;
       this.resourceNotices=new Map();this.journal=new Journal();this.pending=null;this.last=null;this.shotRequests=new Map();this.shotNotice='';this.logs=[];this.status='Остановлен';this.timer=null;this.errors=0;
     }
     log(line) { if(this.journal.active)this.journal.add('event',{line}); }
@@ -354,6 +398,18 @@
       if(old.attackAlert!==this.settings.attackAlert)this.syncHitHook();
       if(old.oathReturn!==this.settings.oathReturn)this.syncOathHook();
     }
+    setTankName(name){this.tankName=String(name??'').slice(0,64);}
+    tankNotice(s,t){
+      if(this.dry||!s.inParty||this.tankAlertSent||t<this.tankAlertNext)return;
+      const choice=resolveMainTank(s.tankRoster,this.tankName);
+      if(choice.status!=='ambiguous'&&choice.status!=='invalid')return;
+      this.tankAlertNext=t+5000;
+      try{
+        if(this.adapter.sendPartyAlert?.(s,TANK_MESSAGE)){
+          this.tankAlertSent=true;this.log('Чат группы: '+TANK_MESSAGE);
+        }
+      }catch{this.log('Оповещение о танке: чат недоступен');}
+    }
     nextHealthCycle(){
       this.config=C.cycleConfig(this.settings,this.rng,this.config,C.RANGE_KEYS.filter(k=>k!=='potionMp'));
       this.cycleHadCare=false;this.groupContinuing=false;this.config.groupContinuing=false;
@@ -373,6 +429,7 @@
       this.followRun=null;this.autoTimer=autoTimer;
       this.config=C.cycleConfig(this.settings,this.rng);this.cycleHadCare=false;this.groupContinuing=false;
       this.effects=new C.Effects();this.prayerDue=0;this.running=true;this.dry=dry;this.game=s.game;this.network=s.network;this.character=s.self.id;this.active=new Set();this.loss.clear();this.blocked.clear();this.settling.clear();this.pending=null;this.errors=0;this.last=s;this.logs=[];this.shotRequests.clear();this.shotNotice='';
+      this.tankAlertSent=false;this.tankAlertNext=-Infinity;
       this.resourceNotices.clear();this.journal.data=null;this.journal.persisted=0;
       if(this.settings.diagnosticLog)this.journal.start(this.settings,this.character,dry,false);
       this.log(dry?'Симуляция: команды не отправляются':'Лечение включено');
@@ -383,7 +440,7 @@
     }
     stop(reason='Остановлен') {
       const wasRunning=this.running;
-      clearInterval(this.timer);this.timer=null;this.running=false;
+      clearInterval(this.timer);this.timer=null;this.running=false;this.tankName='';this.tankAlertSent=false;
       this.detachHitHook();this.detachOathHook();this.oathCast=null;
       if(wasRunning&&!this.dry)this.requestFollowStop();
       this.pending=null;this.settling.clear();this.active.clear();this.blocked.clear();this.status=reason;this.log(reason);if(wasRunning)this.journal.end(reason);
@@ -636,7 +693,7 @@
         const a=choose();this.status=a?`Симуляция: ${SKILLS[a.key].name} — ${s.group.find(p=>p.id===a.targetId)?.name??a.reason}`:
           C.potionNeeded(s,this.config)?'Симуляция: зелье маны':'Симуляция: ожидание';return;
       }
-      this.flushHit(s,t);this.observeFollow(s);this.resourceAlerts(s,t);
+      this.flushHit(s,t);this.observeFollow(s);this.resourceAlerts(s,t);this.tankNotice(s,t);
       if(this.handleOathCast(s,t))return;
       const oathDue=this.oathDue(s,t);
       if(oathDue&&this.pending?.phase==='target')this.pending=null;
@@ -754,5 +811,5 @@
     }
     peek(){try{return this.adapter.capture();}catch{return null;}}
   }
-  return {Adapter,Controller,Journal,itemCount,itemCooldown,distance,blessedShotState,shotStatus,POLL};
+  return {Adapter,Controller,Journal,itemCount,itemCooldown,distance,blessedShotState,shotStatus,readPartyTanks,resolveMainTank,tankStatus,POLL};
 });

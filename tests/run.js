@@ -612,4 +612,83 @@ test('Diagnostic journal opt-in, complete session, chunks, reload, immutable sna
  const f=fake(snapshot(),{...conf,diagnosticLog:false});f.ctrl.journal=new Journal(st);f.ctrl.start(false,false);f.step();f.ctrl.stop();assert.equal(m.size,0);
  f.ctrl.setConfig({...conf,diagnosticLog:true});f.ctrl.start(false,false);f.step();f.s.group[1].hp=4900;f.step(1000);f.ctrl.stop();assert.equal(f.ctrl.journal.export().events.filter(e=>e.type==='state').length,2);
 });
+const {readPartyTanks,resolveMainTank,tankStatus}=require('../client.js');
+const tankTexture='L2UI_CH3.PartyWnd.party_styleicon3_3';
+function tankFixture(roles){
+ const members=roles.map(([id,classId,name,texture])=>({objectId:id,classId,name,texture}));
+ const rows=members.map(member=>({member:{...member}}));
+ const n={community:{partyMembers:new Map(members.map(p=>[p.objectId,p]))},
+   ui:{partyWnd:{arrMembers:rows,rows:new Map(rows.map((r,i)=>[r,{classTexture:members[i].texture,classIcon:{dataset:{classId:String(r.member.classId),texture:members[i].texture}}}]))}}};
+ return {n,rows};
+}
+test('Tank recognition uses exact blue shield and accepts different tank classes',()=>{
+ const {n}=tankFixture([[2,99,'DRCrafter',tankTexture],[3,90,'OtherTank',tankTexture],[4,88,'NotTank','L2UI_CH3.PartyWnd.party_styleicon3_4']]);
+ const roster=readPartyTanks(n,1);
+ assert.deepEqual(roster,{complete:true,tanks:[{id:2,name:'DRCrafter'},{id:3,name:'OtherTank'}]});
+ assert.deepEqual(resolveMainTank(roster,' drcrafter '),{status:'manual',tank:{id:2,name:'DRCrafter'}});
+ assert.equal(resolveMainTank(roster,'NotTank').status,'invalid');
+ assert.equal(resolveMainTank(roster).status,'ambiguous');
+ assert.match(tankStatus(resolveMainTank(roster)),/Несколько танков/);
+});
+test('One tank auto-selected, no tanks and no party do not notify',()=>{
+ const {n}=tankFixture([[2,99,'Tank',tankTexture],[3,88,'DD','other']]);
+ assert.equal(resolveMainTank(readPartyTanks(n,1),'WrongName').tank.id,2);
+ n.community.partyMembers.delete(2);
+ assert.equal(resolveMainTank(readPartyTanks(n,1)).status,'none');
+ n.community.partyMembers.clear();
+ assert.equal(resolveMainTank(readPartyTanks(n,1)).status,'none');
+});
+test('Stale rows, missing textures and invisible role data never guess a single tank',()=>{
+ const {n,rows}=tankFixture([[2,99,'Tank',tankTexture],[3,88,'DD','other']]);
+ const wnd=n.ui.partyWnd;
+ wnd.rows.get(rows[1]).classIcon.dataset.classId='99';
+ assert.equal(resolveMainTank(readPartyTanks(n,1)).status,'unknown');
+ wnd.rows.get(rows[1]).classIcon.dataset.classId='88';
+ wnd.rows.get(rows[1]).classIcon.dataset.texture='';
+ assert.equal(resolveMainTank(readPartyTanks(n,1)).status,'unknown');
+ wnd.rows.get(rows[1]).classIcon.dataset.texture='other';
+ wnd.rows.get(rows[1]).classTexture=tankTexture; // stale cached icon
+ assert.equal(resolveMainTank(readPartyTanks(n,1)).tank.id,2);
+ n.community.partyMembers.get(2).classId=100;
+ assert.equal(resolveMainTank(readPartyTanks(n,1)).status,'unknown');
+ delete n.ui.partyWnd;
+ assert.equal(resolveMainTank(readPartyTanks(n,1)).status,'unknown');
+});
+test('Tank candidate removal and name mismatch invalidate manual selection',()=>{
+ const {n}=tankFixture([[2,99,'Tank',tankTexture],[3,90,'OtherTank',tankTexture],[4,89,'ThirdTank',tankTexture]]);
+ assert.equal(resolveMainTank(readPartyTanks(n,1),'OtherTank').tank.id,3);
+ n.community.partyMembers.delete(3);
+ assert.equal(resolveMainTank(readPartyTanks(n,1),'OtherTank').status,'invalid');
+ assert.equal(resolveMainTank(readPartyTanks(n,1),'Tank').tank.id,2);
+});
+test('Multiple tanks notice once per session, no healing or Follow interference',()=>{
+ const roster={complete:true,tanks:[{id:2,name:'Tank'},{id:3,name:'OtherTank'}]};
+ const f=fake(snapshot([person(1,5000),person(2,3500)],{inParty:true,tankRoster:roster}));
+ const notices=[];f.ctrl.adapter.sendPartyAlert=(_,msg)=>{notices.push(msg);return true;};
+ f.ctrl.start(false,false);f.step();
+ assert.deepEqual(notices,['=====НЕ УКАЗАН ОСНОВНОЙ ТАНК=====']);
+ assert.deepEqual(f.requests,[['cast',1401]]);
+ f.step(60000);assert.equal(notices.length,1);
+ f.ctrl.setTankName('Tank');f.step();assert.equal(notices.length,1);
+ f.ctrl.stop();assert.equal(f.ctrl.tankName,'');
+ f.ctrl.start(false,false);f.step();assert.equal(notices.length,2);
+});
+test('Valid nick before startup survives start; dry run, unknown, single tank and no party suppress notice',()=>{
+ const roster={complete:true,tanks:[{id:2,name:'Tank'},{id:3,name:'OtherTank'}]};
+ const f=fake(snapshot(undefined,{inParty:true,tankRoster:roster}));
+ let notices=0;f.ctrl.adapter.sendPartyAlert=()=>{notices++;return true;};
+ f.ctrl.setTankName('Tank');f.ctrl.start(false,false);f.step();assert.equal(f.ctrl.tankName,'Tank');assert.equal(notices,0);
+ f.ctrl.stop();f.ctrl.start(true,false);f.step();assert.equal(notices,0);
+ f.ctrl.stop();f.ctrl.start(false,false);f.s.inParty=false;f.step();assert.equal(notices,0);
+ f.s.inParty=true;f.s.tankRoster={complete:false,tanks:[roster.tanks[0]]};f.step();assert.equal(notices,0);
+ f.s.tankRoster={complete:true,tanks:[roster.tanks[0]]};f.step();assert.equal(notices,0);
+ f.s.tankRoster=roster;f.step();assert.equal(notices,1);
+});
+test('Unavailable chat retries safely and an automatic stop resets the session nickname',()=>{
+ const f=fake(snapshot(undefined,{inParty:true,tankRoster:{complete:true,tanks:[{id:2,name:'A'},{id:3,name:'B'}]}}));
+ let calls=0;f.ctrl.adapter.sendPartyAlert=()=>++calls>1;
+ f.ctrl.setTankName('Wrong');f.ctrl.start(false,false);f.step();f.step(4999);assert.equal(calls,1);
+ f.step(1);f.step(5000);assert.equal(calls,2);
+ f.s.self.hp=0;f.step();assert.equal(f.ctrl.tankName,'');assert(!f.ctrl.running);
+});
 console.log(`\n${passed} checks passed`);

@@ -95,11 +95,18 @@ PASS Major Group Heal beats ordinary Battle Heal for multiple hurt members
 PASS Silence known ID survives dictionary omission; cure before noncritical battle
 PASS Resource alerts independent, party only, repeat no faster than 60 seconds
 PASS Diagnostic journal opt-in, complete session, chunks, reload, immutable snapshots, no recording after stop
+PASS Tank recognition uses exact blue shield and accepts different tank classes
+PASS One tank auto-selected, no tanks and no party do not notify
+PASS Stale rows, missing textures and invisible role data never guess a single tank
+PASS Tank candidate removal and name mismatch invalidate manual selection
+PASS Multiple tanks notice once per session, no healing or Follow interference
+PASS Valid nick before startup survives start; dry run, unknown, single tank and no party suppress notice
+PASS Unavailable chat retries safely and an automatic stop resets the session nickname
 
-97 checks passed
+104 checks passed
 PASS separate settings view, exclusive collapsed submenus, static reference, navigation while running, saved settings and safe reload (DOM mock)
-PASS actual 0.1.12 payload: SHA-256 and 0.1.11 -> 0.1.12 startup update
+PASS actual 0.1.13 payload: SHA-256 and 0.1.12 -> 0.1.13 startup update
 PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures
 Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.
 PASS syntax and source bundle
-NOT RUN Chromium integration: executable /usr/lib/chromium/chromium missing
+NOT RUN Chromium integration: Playwright Chromium executable missing

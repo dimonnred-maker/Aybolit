@@ -5,7 +5,7 @@ const vm=require('node:vm');
 const fs=require('node:fs');
 const path=require('node:path');
 const Core=require('../core.js');
-const {shotStatus}=require('../client.js');
+const {shotStatus,resolveMainTank,tankStatus}=require('../client.js');
 class Element {
   constructor(tag='div'){
     this.tagName=tag.toUpperCase();this.children=[];this.handlers={};this.style={};
@@ -39,14 +39,15 @@ let last;
 body.appendChild=node=>{last=node;return node;};
 const document={body,hidden:false,createElement:tag=>new Element(tag)};
 class Controller{
-  constructor(a,config){this.config=config;this.running=false;this.dry=false;this.status='Остановлен';this.shotRequests=new Map();}
+  constructor(a,config){this.config=config;this.running=false;this.dry=false;this.status='Остановлен';this.shotRequests=new Map();this.tankName='';}
   peek(){return {self:{hp:3000,maxHp:3000,dead:false,id:1},shots:{state:'active'}};}
   setConfig(config){this.config=config;}
   start(dry){this.running=true;this.dry=dry;this.status='Активен';}
-  stop(){this.running=false;this.status='Остановлен';}
+  setTankName(name){this.tankName=name;}
+  stop(){this.running=false;this.status='Остановлен';this.tankName='';}
 }
 const context={document,localStorage:{getItem:k=>memory.get(k)??null,setItem:(k,v)=>memory.set(k,v)},
-  __BishopHelperCore:Core,__BishopHelperClient:{Adapter:class{},Controller,shotStatus},
+  __BishopHelperCore:Core,__BishopHelperClient:{Adapter:class{},Controller,shotStatus,resolveMainTank,tankStatus},
   addEventListener(){},removeEventListener(){},ResizeObserver:class{observe(){}disconnect(){}},
   setInterval:()=>1,clearInterval(){},innerWidth:1000,innerHeight:1000};
 context.window=context;
@@ -118,8 +119,19 @@ assert.equal(follow.checked,false);assert.equal(alert.checked,false);
 follow.checked=true;follow.fire('change');alert.checked=true;alert.fire('change');
 assert.equal(JSON.parse(memory.get('bishop-helper-v01-settings')).followLeader,true);
 assert.equal(JSON.parse(memory.get('bishop-helper-v01-settings')).attackAlert,true);
+const tankInput=getSetting(shadow,'Ник основного танка');
+tankInput.value='DRCrafter';tankInput.fire('input');
+assert.equal(sandbox.__BishopHelperPanel.controller.tankName,'DRCrafter');
+assert(!memory.get('bishop-helper-v01-settings').includes('DRCrafter'));
 shadow.getElementById('toggle').fire('click');
 assert.equal(sandbox.__BishopHelperPanel.controller.running,true);
+assert.equal(sandbox.__BishopHelperPanel.controller.tankName,'DRCrafter');
+shadow.getElementById('toggle').fire('click');
+assert.equal(tankInput.value,'');
+assert.equal(sandbox.__BishopHelperPanel.controller.tankName,'');
+tankInput.value='OtherTank';tankInput.fire('input');
+shadow.getElementById('toggle').fire('click');
+assert.equal(sandbox.__BishopHelperPanel.controller.tankName,'OtherTank');
 shadow.getElementById('openSettings').fire('click');shadow.getElementById('backMain').fire('click');assert.equal(sandbox.__BishopHelperPanel.controller.running,true);
 shadow.getElementById('fold').fire('click');
 assert.equal(shadow.getElementById('window').hidden,true);
@@ -136,4 +148,5 @@ assert.equal(getSetting(shadow,'Возвращаться к месту обет�
 assert.equal(getSetting(shadow,'Сообщать об атаке на бишопа').checked,true);
 assert.equal(sandbox.__BishopHelperPanel.controller.running,false);
 assert.equal(shadow.getElementById('toggle').textContent,'Включить');
+assert.equal(getSetting(shadow,'Ник основного танка').value,'');
 console.log('PASS separate settings view, exclusive collapsed submenus, static reference, navigation while running, saved settings and safe reload (DOM mock)');

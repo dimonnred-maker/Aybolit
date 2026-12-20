@@ -32,8 +32,8 @@
     .status{display:flex;gap:7px;align-items:center;color:#c3d6c9;font-size:12px;min-height:20px;overflow-wrap:anywhere}.dot{width:8px;height:8px;border-radius:50%;background:#7b8981;flex:none}.dot.on{background:#68db93;box-shadow:0 0 7px #68db9366}
     .actions{display:flex;margin:9px 0}.actions button{width:100%}.actions button{border-radius:7px;padding:8px 6px;font-weight:750;border:1px solid #51685b;background:#2c3b32}.actions .start{background:#70d69b;border-color:#70d69b;color:#10271b}.actions .stop{background:#a54141;border-color:#b85757;color:#fff}
     .quiet{color:#9eaea3;font-size:11px}
-    details{border-top:1px solid #324339;margin-top:10px;padding-top:8px}summary{cursor:pointer;color:#cce0d1;font-weight:650;user-select:none}.settings{padding-top:7px;display:grid;gap:6px}.setting{display:flex;justify-content:space-between;align-items:center;gap:7px;min-height:25px;font-size:11px}.setting input[type=number]{width:48px;min-width:0;flex:none;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px;text-align:right}.setting input[type=checkbox]{accent-color:#70d69b;width:15px;height:15px;margin:0;flex:none}.setting small{color:#9aac9f}.setting .label{flex:1;min-width:0;overflow-wrap:anywhere}.setting.range{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:4px;justify-items:stretch}.setting.range .label{grid-column:1/-1}.setting.range input[type=number]{width:100%;text-align:center}.setting.range .quiet{text-align:center}.settings{grid-template-columns:minmax(0,1fr)}.reset{max-width:100%;white-space:normal;overflow-wrap:anywhere;font-size:11px;background:#223229;border:1px solid #43584a;border-radius:5px;padding:6px}.foot{font-size:10px;color:#9bad9f;margin-top:8px}.check{display:flex;align-items:center;gap:6px;font-size:11px;color:#b8c9bc}.check input{accent-color:#70d69b;margin:0;flex:none}.warning{color:#e3ba76}
-    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.12 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
+    details{border-top:1px solid #324339;margin-top:10px;padding-top:8px}summary{cursor:pointer;color:#cce0d1;font-weight:650;user-select:none}.settings{padding-top:7px;display:grid;gap:6px}.setting{display:flex;justify-content:space-between;align-items:center;gap:7px;min-height:25px;font-size:11px}.setting input[type=number]{width:48px;min-width:0;flex:none;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px;text-align:right}.setting input[type=checkbox]{accent-color:#70d69b;width:15px;height:15px;margin:0;flex:none}.setting small{color:#9aac9f}.setting .label{flex:1;min-width:0;overflow-wrap:anywhere}.setting.range{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:4px;justify-items:stretch}.setting.range .label{grid-column:1/-1}.setting.range input[type=number]{width:100%;text-align:center}.setting.range .quiet{text-align:center}.setting.tank{display:grid;grid-template-columns:minmax(0,1fr);gap:4px}.setting.tank input{width:100%;min-width:0;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px}.settings{grid-template-columns:minmax(0,1fr)}.reset{max-width:100%;white-space:normal;overflow-wrap:anywhere;font-size:11px;background:#223229;border:1px solid #43584a;border-radius:5px;padding:6px}.foot{font-size:10px;color:#9bad9f;margin-top:8px}.check{display:flex;align-items:center;gap:6px;font-size:11px;color:#b8c9bc}.check input{accent-color:#70d69b;margin:0;flex:none}.warning{color:#e3ba76}
+    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.13 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
     <div class="body" id="body"><div class="status"><span class="dot" id="dot"></span><span id="status">Ожидаем клиент</span></div>
     <div class="actions"><button class="start" id="toggle">Включить</button></div>
     <div class="warning quiet" id="shotWarning" style="margin-top:5px" hidden></div>
@@ -65,6 +65,8 @@
     const shotWarning=controller.running&&!controller.dry&&s&&s.shots?.state!=='active'&&(s.shots?.state!=='inactive'||controller.shotRequests.has(s.shots.itemId));
     $('shotWarning').hidden=!shotWarning;
     $('shotWarning').textContent=shotWarning?Client.shotStatus(s.shots):'';
+    if(tankInput.value!==controller.tankName)tankInput.value=controller.tankName;
+    tankInfo.textContent=Client.tankStatus(Client.resolveMainTank(s?.tankRoster,controller.tankName));
     $('visibility').hidden=!document.hidden||!controller.running;
     $('visibility').textContent=document.hidden?'Фоновая вкладка: браузер может замедлять таймеры.':'';
   }
@@ -93,6 +95,11 @@
     const row=el('label','setting');row.append(el('span','label',label));const input=el('input');input.type='checkbox';row.append(input);
     $('general').append(row);controls.push({k,input,kind:'flag'});input.addEventListener('change',()=>apply({...settings,[k]:input.checked}));
   }
+  const tankRow=el('label','setting tank');tankRow.append(el('span','label','Ник основного танка'));
+  const tankInput=el('input');tankInput.type='text';tankInput.maxLength=64;tankInput.placeholder='Если танков несколько';tankInput.autocomplete='off';tankInput.setAttribute('aria-label','Ник основного танка');
+  tankRow.append(tankInput);$('general').append(tankRow);
+  const tankInfo=el('div','quiet');$('general').append(tankInfo);
+  tankInput.addEventListener('input',()=>{controller.setTankName(tankInput.value);render();});
   const logRow=el('label','setting');logRow.append(el('span','label','Сохранять диагностический лог'));
   const logCheck=el('input');logCheck.type='checkbox';logRow.append(logCheck);$('diagnosticSettings').append(logRow);
   controls.push({k:'diagnosticLog',input:logCheck,kind:'flag'});logCheck.addEventListener('change',()=>apply({...settings,diagnosticLog:logCheck.checked}));
@@ -118,7 +125,7 @@
   $('backMain').addEventListener('click',()=>showSettings(false));
   for(const [id,other] of [['healingSettings','generalSettings'],['generalSettings','healingSettings']])
     $(id).addEventListener('toggle',()=>{if($(id).open){$(other).open=false;if(other==='generalSettings')$('diagnostics').open=false;}});
-  syncFields();$('reset').addEventListener('click',()=>apply(C.DEFAULTS));$('toggle').addEventListener('click',()=>{if(controller.running)controller.stop();else controller.start($('dry').checked);render();});
+  syncFields();$('reset').addEventListener('click',()=>{controller.setTankName('');apply(C.DEFAULTS);render();});$('toggle').addEventListener('click',()=>{if(controller.running)controller.stop();else controller.start($('dry').checked);render();});
   $('fold').addEventListener('click',()=>{$('window').hidden=true;$('mini').hidden=false;});let miniDragged=false;$('mini').addEventListener('click',()=>{if(miniDragged){miniDragged=false;return;}$('mini').hidden=true;$('window').hidden=false;clampWindow();});
   function clampWindow(){const r=host.getBoundingClientRect();if(r.right>innerWidth||r.bottom>innerHeight){host.style.right='auto';host.style.left=Math.max(0,Math.min(innerWidth-host.offsetWidth,r.left))+'px';host.style.top=Math.max(0,Math.min(innerHeight-40,r.top))+'px';}}
   window.addEventListener('resize',clampWindow);const sizeObserver=new ResizeObserver(()=>{if(!$('window').hidden)clampWindow();});sizeObserver.observe($('window'));
