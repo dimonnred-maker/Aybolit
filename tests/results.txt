@@ -108,11 +108,18 @@ PASS Valid nick before startup, dry run and incomplete roster
 PASS Unavailable chat retries safely and an automatic stop resets the session nickname
 PASS Tank confirmation uses canonical nickname, announces changes and ignores temporary missing data
 PASS Tank confirmation retries failed chat, never repeats a successful send request
+PASS Native acknowledgement of a short Battle Heal entirely between two one-second polls
+PASS Native start without a gauge waits for cast duration instead of sending overlapping heal
+PASS A genuinely unacknowledged Battle Heal falls back swiftly and backs off across targets
+PASS Only the matching native spell and target acknowledge a request; early native stop is not success
+PASS Native observation preserves game methods, ignores other characters, handles oath hook nesting
+PASS Prayer never fills the post-heal HP settling window or overtakes ongoing care
+PASS Emergency group heal reaches critical ally at 652 before routine single heal
 
-110 checks passed
+117 checks passed
 PASS separate settings view, exclusive collapsed submenus, static reference, navigation while running, saved settings and safe reload (DOM mock)
 PASS diagnostic history, selection and actual JSON download (DOM mock)
-PASS actual 0.1.15 payload: SHA-256 and 0.1.14 -> 0.1.15 startup update
+PASS actual 0.1.16 payload: SHA-256 and 0.1.15 -> 0.1.16 startup update
 PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures
 Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.
 PASS syntax and source bundle

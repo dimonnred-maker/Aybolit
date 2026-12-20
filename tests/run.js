@@ -11,7 +11,7 @@ function snapshot(group=[person(1,5000),person(2,5000)],extra={}){
   return {self:group[0],group,skills,ore:300,potions:10,holyWater:30,cast:0,castStart:null,target:2,game:{},network:{},potionCooldown:0,potionObjectId:44,potionReceived:null,...extra};
 }
 function decide(s,active=new Set(),c=conf){const a=C.updateActive(s.group,active,c);return C.choose(s,a,c);}
-function fake(initial,settings=conf,rng=Math.random){let t=0,s=initial;const requests=[];const a={capture:()=>s,select:(_s,id)=>requests.push(['target',id]),cast:(_s,id)=>requests.push(['cast',id]),drink:()=>requests.push(['potion']),enableShots:(s)=>requests.push(['autoShot',s.shots.itemId,true])};const ctrl=new Controller(a,settings,()=>t,rng);return {ctrl,requests,s,step(ms=50){t+=ms;ctrl.tick();},replace(group){s.group=group;s.self=group[0];},now:()=>t};}
+function fake(initial,settings=conf,rng=Math.random){let t=0,s=initial;const requests=[];const a={capture:()=>s,select:(_s,id)=>requests.push(['target',id]),cast:(_s,id)=>requests.push(['cast',id]),drink:()=>requests.push(['potion']),enableShots:(s)=>requests.push(['autoShot',s.shots.itemId,true])};const ctrl=new Controller(a,settings,()=>t,rng);return {ctrl,requests,s,a,advance(ms){t+=ms;},step(ms=50){t+=ms;ctrl.tick();},replace(group){s.group=group;s.self=group[0];},now:()=>t};}
 
 test('No healing above 80% prior to activation',()=>assert.equal(decide(snapshot([person(1,5000),person(2,4001)])),null));
 test('Start at or below 80%, keep healing through 89%, stop at 95%',()=>{
@@ -751,4 +751,51 @@ test('Tank confirmation retries failed chat, never repeats a successful send req
  f.ctrl.start(false,false);f.step();f.step(4999);assert.equal(attempts.length,1);
  f.step(1);f.step(60000);assert.deepEqual(attempts,['Танк определен Shield','Танк определен Shield']);
 });
+function fastCastFixture(hp=2800){
+ const s=snapshot([person(1,5000),person(2,hp)]),f=fake(s);let notify;
+ f.a.observeOwnSkills=(_,fn)=>{notify=fn;return ()=>{notify=null;};};
+ f.emit=e=>notify?.(e);f.ctrl.start(false,false);f.step();return f;
+}
+test('Native acknowledgement of a short Battle Heal entirely between two one-second polls',()=>{
+ const f=fastCastFixture();assert.deepEqual(f.requests,[['cast',1218]]);
+ f.advance(100);f.emit({type:'start',skill:1218,targetId:2,duration:600});
+ f.advance(600);f.emit({type:'stop'});f.s.group[1].hp=3650;
+ f.step(300);assert.deepEqual(f.requests,[['cast',1218],['cast',1401]]);assert(!f.ctrl.blocked.has('battle:*'));
+});
+test('Native start without a gauge waits for cast duration instead of sending overlapping heal',()=>{
+ const f=fastCastFixture();f.emit({type:'start',skill:1218,targetId:2,duration:600});
+ f.step(300);assert.equal(f.requests.length,1);assert.equal(f.ctrl.pending.phase,'casting');
+ f.s.group[1].hp=3750;f.step(301);assert.deepEqual(f.requests,[['cast',1218],['cast',1401]]);
+});
+test('A genuinely unacknowledged Battle Heal falls back swiftly and backs off across targets',()=>{
+ const f=fastCastFixture();f.step(1199);assert.equal(f.requests.length,1);f.step(1);
+ assert.deepEqual(f.requests,[['cast',1218],['cast',1401]]);assert(f.ctrl.blocked.has('battle:*'));
+});
+test('Only the matching native spell and target acknowledge a request; early native stop is not success',()=>{
+ const f=fastCastFixture();f.emit({type:'start',skill:1401,targetId:2,duration:600});f.emit({type:'start',skill:1218,targetId:3,duration:600});
+ assert(!f.ctrl.pending.nativeStart);f.emit({type:'start',skill:1218,targetId:2,duration:600});f.step(100);f.emit({type:'stop'});f.step(50);
+ assert(f.ctrl.blocked.has('battle:2'));assert.deepEqual(f.requests,[['cast',1218],['cast',1401]]);
+ f.ctrl.stop();assert.equal(f.ctrl.skillCleanup,null);
+});
+test('Native observation preserves game methods, ignores other characters, handles oath hook nesting',()=>{
+ const seen=[],oath=[],calls=[];const proto={startServerSkill(...args){assert.equal(this,combat);calls.push(args);return 123;},stopSkill(id){assert.equal(this,combat);calls.push(id);return 456;}};
+ const combat=Object.create(proto),n={combat,actors:{inWorld:true,userInfo:{objectId:1,curHp:100},teleportGeneration:1},community:{partyLeaderId:2,partyMembers:new Map([[2,{}]])}};
+ const a=new Adapter(),restore=a.observeOwnSkills(n,e=>seen.push(e)),restoreOath=a.observeOath(n,e=>oath.push(e));
+ assert.equal(combat.startServerSkill({objectId:1},3,1218,33,.6,{},false,42),123);
+ combat.startServerSkill({objectId:2},3,1218,33,.6,{},false,42);combat.startServerSkill({objectId:1},3,1218,33,.6,{},true,42);
+ combat.startServerSkill({objectId:2},2,49807,10,20,{},false,42);assert.equal(combat.stopSkill(1),456);combat.stopSkill(2);
+ assert.deepEqual(seen.map(e=>e.type),['start','stop']);assert.equal(seen[0].duration,600);assert.equal(seen[0].targetId,3);assert.equal(oath.length,2);
+ restoreOath();restore();assert(!Object.hasOwn(combat,'startServerSkill'));assert(!Object.hasOwn(combat,'stopSkill'));assert.equal(calls.length,6);
+});
+test('Prayer never fills the post-heal HP settling window or overtakes ongoing care',()=>{
+ const s=snapshot([person(1,5000),person(2,2500)]);s.skills.prayer.ready=true;
+ const effects=new C.Effects(),care=new Set([2]);
+ assert.equal(C.chooseAction(s,care,conf,new Set(),new Set([2]),effects,0,0),null);
+ s.group[1].hp=5000;assert.equal(C.chooseAction(s,new Set(),conf,new Set(),new Set(),effects,0,0).key,'prayer');
+});
+test('Emergency group heal reaches critical ally at 652 before routine single heal',()=>{
+ const s=snapshot([person(1,5000),person(2,3500),person(3,1000,5000,{distance:652})]);s.skills.balance.ready=false;
+ const c={...conf,groupMin:3};const a=decide(s,new Set(),c);assert.equal(a.key,'group');assert(a.affected.includes(3));
+});
+
 console.log(`\n${passed} checks passed`);

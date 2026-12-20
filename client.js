@@ -227,6 +227,30 @@
       g.moveBackwardToLocation({...from,x:from.x+30},from);
       return true;
     }
+    observeOwnSkills(n,notify) {
+      const combat=n?.combat;
+      if(typeof combat?.startServerSkill!=='function'||typeof combat.stopSkill!=='function')return null;
+      const clean=[];
+      const emit=(type,id,skill,targetId,seconds,transient)=>{
+        const me=n.actors?.userInfo;
+        if(!n.actors?.inWorld||!me||id!==me.objectId||me.curHp<=0||me.isDead||me.isAlikeDead)return;
+        if(type==='start'&&(transient||!Object.values(SKILLS).some(d=>d.id===skill)||!finite(seconds)||seconds<0||seconds>60))return;
+        notify({type,skill,targetId,duration:seconds*1000});
+      };
+      try{
+        for(const [key,extract] of [
+          ['startServerSkill',a=>emit('start',a[0]?.objectId,a[2],a[1],a[4],a[6])],
+          ['stopSkill',a=>emit('stop',a[0])]
+        ]){
+          const original=combat[key],own=Object.getOwnPropertyDescriptor(combat,key);
+          const wrapper=function(...args){const result=original.apply(this,args);try{extract(args);}catch{}return result;};
+          combat[key]=wrapper;
+          if(combat[key]!==wrapper)throw Error('hook unavailable');
+          clean.push(()=>{if(combat[key]===wrapper){if(own)Object.defineProperty(combat,key,own);else delete combat[key];}});
+        }
+      }catch{for(const undo of clean.reverse())try{undo();}catch{}return null;}
+      return ()=>{for(const undo of clean.reverse())try{undo();}catch{}};
+    }
     observeOath(n,notify) {
       const combat=n?.combat;
       if(typeof combat?.startServerSkill!=='function'||typeof combat.stopSkill!=='function')return null;
@@ -294,7 +318,7 @@
         s.network.session.game.requestAutoSoulShot(s.shots.itemId,true);
     }
   }
-  const POLL=50, TARGET_TIMEOUT=1800, START_TIMEOUT=2200, POTION_TIMEOUT=1800, HP_TIMEOUT=450, RETRY_TIMEOUT=1800, SHOT_RETRY=5000;
+  const POLL=50, TARGET_TIMEOUT=1800, START_TIMEOUT=2200, FAST_START_TIMEOUT=1200, BATTLE_RETRY=5000, POTION_TIMEOUT=1800, HP_TIMEOUT=450, RETRY_TIMEOUT=1800, SHOT_RETRY=5000;
   // Per-tab journal, survives F5. No time-based truncation; storage errors are visible
   // and recording continues in memory. No game objects, packets, credentials or chat history.
   class Journal {
@@ -343,7 +367,7 @@
     start(settings,character,dry,partial){
       this.detach();this.sequence=Math.max(this.sequence,...this.list().map(x=>x.sequence??0))+1;
       this.id=String(this.sequence);this.active=true;this.lastSample=-Infinity;this.lastFingerprint=null;this.lastStateAt=-Infinity;
-      this.data={schema:1,version:'0.1.15',sequence:this.sequence,character,dry,startedAt:new Date().toISOString(),partial,endedAt:null,events:[]};
+      this.data={schema:1,version:'0.1.16',sequence:this.sequence,character,dry,startedAt:new Date().toISOString(),partial,endedAt:null,events:[]};
       this.add('start',{settings});this.prune();this.flush();this.revision++;
     }
     resume(settings,character,dry){
@@ -382,11 +406,12 @@
         skills:Object.fromEntries(Object.entries(s.skills).map(([k,v])=>[k,{level:v.level,ready:v.ready,cooldown:v.cooldown,mp:v.mp}])),
         resources:{ore:s.ore,holyWater:s.holyWater,potions:s.potions,potionCooldown:s.potionCooldown,shots:s.shots},
         target:s.target,cast:s.cast,phase:c.pending?.phase??null,pending:c.pending?.action?.key??null,
+        nativeObserver:!!c.skillCleanup,nativeCast:!!c.pending?.nativeStart,visibility:globalThis.document?.visibilityState??null,tickGap:c.tickGap??null,
         decision:decision?{key:decision.key,targetId:decision.targetId,reason:decision.reason,affected:decision.affected}:null,
         follow:f?{leaderId:f.leaderId,distance:f.distance,available:f.leaderAvailable,following:f.followingLeader,otherActor:!!f.desiredActor&&!f.followingLeader,moving:f.locomotion,teleporting:f.teleporting,suspended:!!c.followRun?.suspended}:null,
         mainTank:resolveMainTank(s.tankRoster,c.tankName),oath:s.oath,oathPhase:c.oathCast?.phase??c.oathQueue?.phase??null,status:c.status
       };
-      const fingerprint=JSON.stringify(state);
+      const fingerprint=JSON.stringify({...state,tickGap:undefined});
       if(fingerprint!==this.lastFingerprint||t-this.lastStateAt>=15000){this.lastFingerprint=fingerprint;this.lastStateAt=t;this.add('state',{t,...state});}
       this.flush();
     }
@@ -411,6 +436,7 @@
       this.running=false;this.dry=false;this.active=new Set();this.settling=new Map();this.blocked=new Map();this.loss=new Map();
       this.followRun=null;this.followStop=null;this.followStopTimer=null;this.autoTimer=true;
       this.oathCleanup=null;this.oathToken=null;this.oathQueue=null;this.oathCast=null;this.oathSeen=null;
+      this.skillCleanup=null;this.skillToken=null;this.lastTick=null;this.tickGap=null;
       this.hitCleanup=null;this.hitToken=null;this.hitPending=null;this.lastHit=-Infinity;this.lastAlert=-Infinity;
       this.tankName='';this.tankAlertSent=false;this.tankAlertNext=-Infinity;this.tankConfirmedId=null;this.tankConfirmNext=-Infinity;
       this.resourceNotices=new Map();this.journal=new Journal();this.pending=null;this.last=null;this.shotRequests=new Map();this.shotNotice='';this.logs=[];this.status='Остановлен';this.timer=null;this.errors=0;
@@ -484,17 +510,41 @@
       if(this.settings.diagnosticLog)this.journal.start(this.settings,this.character,dry,false);
       this.log(dry?'Симуляция: команды не отправляются':'Лечение включено');
       this.status=dry?'Симуляция':'Активен';
-      this.syncHitHook();this.syncOathHook();
+      this.lastTick=null;this.tickGap=null;this.syncSkillHook();this.syncHitHook();this.syncOathHook();
       if(autoTimer)this.timer=setInterval(()=>this.tick(),POLL);
       return true;
     }
     stop(reason='Остановлен') {
       const wasRunning=this.running;
       clearInterval(this.timer);this.timer=null;this.running=false;this.tankName='';this.tankAlertSent=false;this.tankConfirmedId=null;this.tankConfirmNext=-Infinity;
-      this.detachHitHook();this.detachOathHook();this.oathCast=null;
+      this.detachHitHook();this.detachOathHook();this.detachSkillHook();this.oathCast=null;
       if(wasRunning&&!this.dry)this.requestFollowStop();
       this.pending=null;this.settling.clear();this.active.clear();this.blocked.clear();this.status=reason;this.log(reason);if(wasRunning)this.journal.end(reason);
       if(this.followStop&&this.autoTimer&&!this.followStopTimer)this.followStopTimer=setInterval(()=>this.drainFollowStop(),POLL);
+    }
+    detachSkillHook(){
+      this.skillToken=null;try{this.skillCleanup?.();}catch{}this.skillCleanup=null;
+    }
+    syncSkillHook(){
+      this.detachSkillHook();
+      if(this.dry||typeof this.adapter.observeOwnSkills!=='function')return;
+      const token={};this.skillToken=token;
+      try{this.skillCleanup=this.adapter.observeOwnSkills(this.network,e=>{
+        if(!this.running||this.skillToken!==token)return;
+        const q=this.pending;if(!q||!['start','casting'].includes(q.phase))return;
+        const t=this.now();
+        if(e.type==='start'){
+          if(q.nativeStart||e.skill!==q.action.skillId||q.action.targetId!==null&&e.targetId!==q.action.targetId)return;
+          q.nativeStart={at:t,duration:e.duration};
+        }else if(e.type==='stop'){
+          if(!q.nativeStart||q.nativeStop!==undefined)return;
+          q.nativeStop=t;
+        }else return;
+        if(this.journal.active)this.journal.add('native-cast',{event:e.type,key:q.action.key,skillId:q.action.skillId,targetId:q.action.targetId,duration:e.type==='start'?e.duration:null});
+        // React to the actual client's completed event, outside the game's own call stack.
+        if(this.autoTimer&&!token.queued){token.queued=true;queueMicrotask(()=>{token.queued=false;if(this.running&&this.skillToken===token)this.tick();});}
+      });}catch{this.skillCleanup=null;}
+      if(!this.skillCleanup)this.skillToken=null;
     }
     detachOathHook(){
       this.oathToken=null;this.oathQueue=null;this.oathSeen=null;
@@ -706,6 +756,7 @@
     }
     step() {
       const t=this.now(), s=this.adapter.capture();
+      this.tickGap=this.lastTick===null?null:t-this.lastTick;this.lastTick=t;
       if(!s){
         const id=this.adapter.identity?.();
         if(id && id.game===this.game && id.network===this.network && id.character===this.character){
@@ -768,16 +819,21 @@
           if(urgent&&(urgent.targetId===null||urgent.targetId!==q.action.targetId&&patient&&C.pct(patient.hp,patient.maxHp)<30)){this.pending=null;this.blocked.set('target:'+q.action.targetId,t+RETRY_TIMEOUT);this.log('Пересмотр цели: срочное действие');}
           else {this.status='Выбор цели';return;}}
       } else if(q?.phase==='start'){
-        if(s.cast>0 && s.castStart!==q.gaugeBefore){if(q.action.key==='group'){this.groupContinuing=true;this.config.groupContinuing=true;}q.phase='casting';this.log('Каст начат: '+SKILLS[q.action.key].name);q.expectedEnd=t+s.cast;q.until=t+Math.max(30000,s.cast+5000);q.baseline=this.baseline(s,q.action);this.status=`Каст: ${SKILLS[q.action.key].name}`;return;}
-        const state=s.skills[q.action.key];
+        if(q.nativeStart){
+          this.beginNativeCast(q,s,t);
+          if(s.cast>0||q.nativeStop===undefined&&t<q.expectedEnd){return;}
+          this.completeNativeCast(s,q,t);
+        } else if(s.cast>0 && s.castStart!==q.gaugeBefore){if(q.action.key==='group'){this.groupContinuing=true;this.config.groupContinuing=true;}q.phase='casting';this.log('Каст начат: '+SKILLS[q.action.key].name);q.expectedEnd=t+s.cast;q.until=t+Math.max(30000,s.cast+5000);q.baseline=this.baseline(s,q.action);this.status=`Каст: ${SKILLS[q.action.key].name}`;return;}
+        else {const state=s.skills[q.action.key];
         // In a throttled tab a complete short cast may have happened between ticks.
         if(s.cast===0 && state?.cdStart!=null && state?.cdStart!==q.cdBefore && !['cleanse','purify','vitalize','prayer'].includes(q.action.key)){this.finish(s,q,t);}
-        else if(t>=q.until)this.fail(q.action,`Нет начала каста: ${SKILLS[q.action.key].name}`);
-        else {this.status=`Ожидаем начало: ${SKILLS[q.action.key].name}`;return;}
+        else if(t>=q.until){if(q.action.key==='battle'&&this.skillCleanup)this.blocked.set('battle:*',t+BATTLE_RETRY);this.fail(q.action,`Нет начала каста: ${SKILLS[q.action.key].name}`);}
+        else {this.status=`Ожидаем начало: ${SKILLS[q.action.key].name}`;return;}}
       } else if(q?.phase==='casting'){
         if(s.cast>0){if(t>=q.until){this.stop('Остановлен: индикатор каста завис');return;}
           q.expectedEnd=Math.max(q.expectedEnd,t+s.cast);q.baseline=this.baseline(s,q.action);this.status=`Каст: ${SKILLS[q.action.key].name}`;return;}
-        if(['cleanse','purify','vitalize','prayer'].includes(q.action.key)&&t+150<q.expectedEnd)
+        if(q.nativeStart){if(q.nativeStop===undefined&&t<q.expectedEnd)return;this.completeNativeCast(s,q,t);}
+        else if(['cleanse','purify','vitalize','prayer'].includes(q.action.key)&&t+150<q.expectedEnd)
           this.fail(q.action,'Каст прерван: '+SKILLS[q.action.key].name);
         else this.finish(s,q,t);
       }
@@ -836,12 +892,25 @@
       this.maintainShots(s,t);
       for(const id of a.affected){const p=s.group.find(p=>p.id===id);if(C.alive(p)&&C.pct(p.hp,p.maxHp)<this.config.finish&&(this.active.has(id)||C.pct(p.hp,p.maxHp)<=this.config.groupStart||a.key==='balance'||a.key==='bene'))this.active.add(id);}
       if(this.active.size)this.cycleHadCare=true;
-      this.pending={phase:'start',action:a,until:t+START_TIMEOUT,gaugeBefore:s.castStart,cdBefore:s.skills[a.key].cdStart,baseline:this.baseline(s,a)};
+      this.pending={phase:'start',action:a,until:t+(a.key==='battle'&&this.skillCleanup?FAST_START_TIMEOUT:START_TIMEOUT),gaugeBefore:s.castStart,cdBefore:s.skills[a.key].cdStart,baseline:this.baseline(s,a)};
       this.adapter.cast(s,a.skillId);
       const target=s.group.find(p=>p.id===a.targetId);
       this.log(`${SKILLS[a.key].name}${target?' → '+target.name:' · '+a.reason}`);
       if(this.journal.active)this.journal.add('cast-request',{skillId:a.skillId,key:a.key,targetId:a.targetId,affected:a.affected,reason:a.reason});
       this.status=`Запрос: ${SKILLS[a.key].name}`;
+    }
+    beginNativeCast(q,s,t){
+      if(q.action.key==='group'){this.groupContinuing=true;this.config.groupContinuing=true;}
+      q.phase='casting';q.expectedEnd=q.nativeStart.at+q.nativeStart.duration;
+      if(s.cast>0){q.expectedEnd=Math.max(q.expectedEnd,t+s.cast);q.baseline=this.baseline(s,q.action);}
+      q.until=t+Math.max(30000,s.cast+5000);this.status=`Каст: ${SKILLS[q.action.key].name}`;
+      this.log('Каст начат (событие клиента): '+SKILLS[q.action.key].name);
+    }
+    completeNativeCast(s,q,t){
+      if(q.nativeStop!==undefined&&q.nativeStop+150<q.nativeStart.at+q.nativeStart.duration){
+        this.fail(q.action,'Каст прерван: '+SKILLS[q.action.key].name);return;
+      }
+      this.finish(s,q,t);
     }
     finish(s,q,t){
       if(q.action.key==='group'){this.groupContinuing=true;this.config.groupContinuing=true;}

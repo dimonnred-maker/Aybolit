@@ -115,8 +115,14 @@
     }
     // Critical patients first; do not let an unavailable Battle Heal hide the weakest.
     const emergency = ranked.find(p=>need(p)&&urgent(p));
+    const groupOnlyCritical=groupAll.some(p=>need(p)&&!settling.has(p.id)&&!inRange(p,c.singleRange)&&hpct(p)<30);
+    if(groupOnlyCritical&&(!emergency||hpct(emergency)>=30)&&ready('group'))
+      return action('group',null,'Экстренный массовый хил: цель вне одиночного радиуса',groupAll);
     if (emergency && (hpct(emergency)<30 || massCare.length<c.groupMin || !ready('group')) && ready('battle',emergency)) return action('battle',emergency,'Критически низкое HP');
     if (emergency && hpct(emergency)<30 && ready('major',emergency)) return action('major',emergency,'Экстренный Major Heal');
+    // Do not ignore a critically injured member who can only be reached by a group heal.
+    if(groupOnlyCritical&&ready('group'))
+      return action('group',null,'Экстренный массовый хил: цель вне одиночного радиуса',groupAll);
     if (massCare.length>=c.groupMin && ready('group'))
       return action('group',null,`Массовый хил · ${massCare.length} раненых`,groupAll);
     for (const p of ranked.filter(need)) {
@@ -222,7 +228,10 @@
     for(const p of ranked)if(care.has(p.id)&&pct(p.hp,p.maxHp)<c.finish&&ready('vitalize',p))return action('vitalize',p,'Дополнительное восстановление HP',true);
     const cheap=cure(['poison','bleed'],['purify','cleanse']);
     if(cheap)return cheap;
-    if(t>=prayerDue&&ready('prayer'))return action('prayer',null,'Обновление Prayer');
+    // A freshly completed heal may have no HP packet yet. Never fill that settling
+    // window with a buff while the group is still in an active healing cycle.
+    const injured=s.group.some(p=>inRange(p,c.groupRange)&&((care.has(p.id)&&pct(p.hp,p.maxHp)<c.finish)||pct(p.hp,p.maxHp)<=c.start));
+    if(!injured&&!settling.size&&t>=prayerDue&&ready('prayer'))return action('prayer',null,'Обновление Prayer');
     return null;
   }
   function potionNeeded(s,c) {
