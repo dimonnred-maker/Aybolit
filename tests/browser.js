@@ -38,6 +38,9 @@ const fs=require('node:fs');const os=require('node:os');const path=require('node
  assert.match(await panel.locator('#reference').textContent(),/Мин. уровень: 40/);
  assert.doesNotMatch(await panel.locator('#reference').textContent(),/1 Ore|4 Ore|Откат|Готов/);
  await panel.getByText('Необходимые требования',{exact:true}).click();
+ await panel.locator('#openSettings').click();
+ assert(!(await panel.locator('#reference').isVisible()));
+ await panel.getByText('Общие настройки',{exact:true}).click();
  await panel.locator('#dry').check();await panel.getByRole('button',{name:'Включить'}).click();await page.waitForTimeout(300);
  assert.match(await panel.locator('#status').textContent(),/Симуляция/);assert.deepEqual(await page.evaluate(()=>window.mockCalls),[]);
  await panel.getByRole('button',{name:'Выключить'}).click();await panel.locator('#dry').uncheck();
@@ -46,10 +49,12 @@ const fs=require('node:fs');const os=require('node:os');const path=require('node
  assert.equal(calls.filter(x=>x[0]==='cast').length,2);assert.equal(await page.evaluate(()=>window.mockClient.tank.curHp),6000);
  await panel.getByRole('button',{name:'Выключить'}).click();
  // Settings, collapse, and restart without auto-running.
- await panel.getByText('Настройки лечения',{exact:true}).click();
+ await panel.getByText('Лечение',{exact:true}).click();
  await panel.getByRole('spinbutton',{name:'Окончание лечения (%) минимум',exact:true}).fill('94');
  await panel.getByRole('spinbutton',{name:'Окончание лечения (%) минимум',exact:true}).press('Tab');
  assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('bishop-helper-v01-settings')).finish),94);
+ await panel.getByText('Общие настройки',{exact:true}).click();
+ assert.equal(await panel.locator('#healingSettings').evaluate(el=>el.open),false);
  await panel.getByRole('checkbox',{name:'Следовать за лидером группы'}).check();
  await panel.getByRole('checkbox',{name:'Сообщать об атаке на бишопа'}).check();
  await page.evaluate(()=>{window.mockCalls.length=0;window.mockClient.n.actors.objects.get(20).position.x=450;});
@@ -60,10 +65,12 @@ const fs=require('node:fs');const os=require('node:os');const path=require('node
  assert.deepEqual(await page.evaluate(()=>window.mockCalls.at(-1)),['chat',4,'=====МЕНЯ БЬЮТ=====',0]);
  await panel.getByRole('button',{name:'Выключить'}).click();
  assert.deepEqual(await page.evaluate(()=>window.mockCalls.at(-1)),['move',{x:30,y:0,z:0},{x:0,y:0,z:0}]);
- await panel.getByText('Настройки лечения',{exact:true}).click();
+ await panel.locator('#backMain').click();
+ assert(await panel.locator('#reference').isVisible());
+ assert(!(await panel.locator('#settingsView').isVisible()));
  await panel.locator('#fold').click();assert(!(await panel.locator('#window').isVisible()));assert(await panel.locator('#mini').isVisible());await panel.locator('#mini').click();assert(await panel.locator('#window').isVisible());
  if(process.env.BISHOP_SCREENSHOT)await page.screenshot({path:process.env.BISHOP_SCREENSHOT});
- await page.reload();await panel.waitFor();assert.equal(await panel.locator('#toggle').textContent(),'Включить');assert.equal(await panel.locator('#reference').evaluate(el=>el.open),false);assert.equal(await panel.locator('#healingSettings').evaluate(el=>el.open),false);
+ await page.reload();await panel.waitFor();assert.equal(await panel.locator('#toggle').textContent(),'Включить');assert.equal(await panel.locator('#reference').evaluate(el=>el.open),false);assert.equal(await panel.locator('#healingSettings').evaluate(el=>el.open),false);assert(!(await panel.locator('#settingsView').isVisible()));
  assert.deepEqual(errors,[]);console.log('PASS Chromium extension loaded; UI, dry run, healing loop, settings persistence, collapse and safe reload verified on synthetic page.');
  }finally{await ctx.close();fs.rmSync(profile,{recursive:true,force:true});}
 })().catch(e=>{console.error(e);process.exitCode=1;});
