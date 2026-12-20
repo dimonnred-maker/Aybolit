@@ -5,7 +5,7 @@ const vm=require('node:vm');
 const fs=require('node:fs');
 const path=require('node:path');
 const Core=require('../core.js');
-const {shotStatus,resolveMainTank,tankStatus}=require('../client.js');
+const {shotStatus,resolveMainTank,tankStatus,Journal}=require('../client.js');
 class Element {
   constructor(tag='div'){
     this.tagName=tag.toUpperCase();this.children=[];this.handlers={};this.style={};
@@ -13,6 +13,8 @@ class Element {
   }
   append(...nodes){this.children.push(...nodes);}
   appendChild(node){this.append(node);return node;}
+  replaceChildren(...nodes){this.children=nodes;}
+  click(){this.fire('click');}
   setAttribute(k,v){this.attrs[k]=v;}
   addEventListener(k,fn){(this.handlers[k]??=[]).push(fn);}
   fire(k){for(const fn of this.handlers[k]??[])fn({target:this});}
@@ -34,12 +36,14 @@ class Shadow extends Element {
   querySelector(){return new Element('header');}
 }
 const memory=new Map();
+const journalMemory=new Map();
+const storage={get length(){return journalMemory.size;},key:i=>[...journalMemory.keys()][i],setItem:(k,v)=>journalMemory.set(k,v),getItem:k=>journalMemory.get(k)??null,removeItem:k=>journalMemory.delete(k)};
 const body=new Element('body');
-let last;
-body.appendChild=node=>{last=node;return node;};
+let last,downloaded;
+body.appendChild=node=>{if(node.tagName==='DIV')last=node;return node;};
 const document={body,hidden:false,createElement:tag=>new Element(tag)};
 class Controller{
-  constructor(a,config){this.config=config;this.running=false;this.dry=false;this.status='Остановлен';this.shotRequests=new Map();this.tankName='';}
+  constructor(a,config){this.config=config;this.running=false;this.dry=false;this.status='Остановлен';this.shotRequests=new Map();this.tankName='';this.journal=new Journal(storage);}
   peek(){return {self:{hp:3000,maxHp:3000,dead:false,id:1},shots:{state:'active'}};}
   setConfig(config){this.config=config;}
   start(dry){this.running=true;this.dry=dry;this.status='Активен';}
@@ -49,7 +53,7 @@ class Controller{
 const context={document,localStorage:{getItem:k=>memory.get(k)??null,setItem:(k,v)=>memory.set(k,v)},
   __BishopHelperCore:Core,__BishopHelperClient:{Adapter:class{},Controller,shotStatus,resolveMainTank,tankStatus},
   addEventListener(){},removeEventListener(){},ResizeObserver:class{observe(){}disconnect(){}},
-  setInterval:()=>1,clearInterval(){},innerWidth:1000,innerHeight:1000};
+  setInterval:()=>1,clearInterval(){},innerWidth:1000,innerHeight:1000,confirm:()=>true,Blob,URL:{createObjectURL:blob=>{downloaded=blob;return 'blob:mock';},revokeObjectURL(){}},setTimeout:()=>1};
 context.window=context;
 const source=fs.readFileSync(path.join(__dirname,'../panel.js'),'utf8');
 const sandbox=vm.createContext(context);
@@ -150,3 +154,11 @@ assert.equal(sandbox.__BishopHelperPanel.controller.running,false);
 assert.equal(shadow.getElementById('toggle').textContent,'Включить');
 assert.equal(getSetting(shadow,'Ник основного танка').value,'');
 console.log('PASS separate settings view, exclusive collapsed submenus, static reference, navigation while running, saved settings and safe reload (DOM mock)');
+
+const journal=sandbox.__BishopHelperPanel.controller.journal;
+for(let i=1;i<=11;i++){journal.start(Core.DEFAULTS,1,false,false);journal.add('test',{i});journal.end('off');}
+const diag=shadow.getElementById('diagnostics');diag.open=true;diag.fire('toggle');
+const selector=shadow.getElementById('logSession');assert.equal(selector.children.length,10);assert.equal(selector.value,'11');
+selector.value='2';shadow.getElementById('downloadLog').fire('click');
+assert(downloaded);downloaded.text().then(text=>{const data=JSON.parse(text);assert.equal(data.events[1].i,2);assert.equal(data.sequence,2);console.log('PASS diagnostic history, selection and actual JSON download (DOM mock)');}).catch(e=>{console.error(e);process.exitCode=1;});
+shadow.getElementById('clearLog').fire('click');assert.equal(selector.children.length,0);assert.equal(journal.list().length,0);

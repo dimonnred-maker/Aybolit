@@ -612,6 +612,46 @@ test('Diagnostic journal opt-in, complete session, chunks, reload, immutable sna
  const f=fake(snapshot(),{...conf,diagnosticLog:false});f.ctrl.journal=new Journal(st);f.ctrl.start(false,false);f.step();f.ctrl.stop();assert.equal(m.size,0);
  f.ctrl.setConfig({...conf,diagnosticLog:true});f.ctrl.start(false,false);f.step();f.s.group[1].hp=4900;f.step(1000);f.ctrl.stop();assert.equal(f.ctrl.journal.export().events.filter(e=>e.type==='state').length,2);
 });
+const journalStore=(max=Infinity)=>{
+ const m=new Map();return {m,get length(){return m.size;},key:i=>[...m.keys()][i],getItem:k=>m.get(k)??null,removeItem:k=>m.delete(k),setItem(k,v){const size=[...m].reduce((n,[key,val])=>n+(key===k?0:key.length+val.length),0)+k.length+v.length;if(size>max)throw new Error('quota');m.set(k,v);}};
+};
+test('Journal archive retains newest ten sessions, selects earlier session, reloads, removes only eleventh',()=>{
+ const {Journal}=require('../client.js'),st=journalStore();let j=new Journal(st);
+ for(let i=1;i<=12;i++){
+  j.start(conf,1,false,false);j.add('test',{i});j.end('off');
+  if(i===6)j=new Journal(st);
+ }
+ assert.deepEqual(j.list().map(x=>x.sequence),[12,11,10,9,8,7,6,5,4,3]);
+ for(const row of j.list())assert.equal(j.export(row.id).events[1].i,row.sequence);
+ assert.equal(j.export().events[1].i,12);assert.equal(j.export('2'),null);
+ assert(![...st.m.keys()].some(k=>k===j.key+':2'||k.startsWith(j.key+':2:')));
+ const restored=new Journal(st);assert.deepEqual(restored.list().map(x=>x.id),j.list().map(x=>x.id));
+ restored.clear();assert.equal(restored.list().length,0);assert.equal(st.length,0);
+});
+test('Journal preserves legacy 0.1.14 log and interrupted current session across reload and restart',()=>{
+ const {Journal}=require('../client.js'),st=journalStore();
+ st.setItem('aybolit-diagnostic-v1',JSON.stringify({version:'0.1.14',character:1,startedAt:'2026-12-20T10:00:00Z',endedAt:'2026-12-20T10:01:00Z',count:1}));
+ st.setItem('aybolit-diagnostic-v1:0',JSON.stringify([{type:'end',reason:'old'}]));
+ let j=new Journal(st);assert.equal(j.export().events[0].reason,'old');
+ j.start(conf,1,false,false);j.add('raid',{hp:100});j.flush();const id=j.id;
+ j=new Journal(st);assert.equal(j.export(id).interrupted,true);j.start(conf,1,false,false);j.end('new');
+ assert.equal(j.list().length,3);assert.equal(j.export(id).events[1].hp,100);assert.equal(j.export('legacy').version,'0.1.14');
+});
+test('Journal quota fallback preserves complete prior sessions in memory and exports by id',()=>{
+ const {Journal}=require('../client.js'),st=journalStore(3000),j=new Journal(st);
+ for(let i=1;i<=11;i++){j.start(conf,1,false,false);j.add('long',{i,body:'x'.repeat(5000)});j.end('off');}
+ assert.equal(j.list().length,10);assert.equal(j.export('1'),null);
+ for(const row of j.list()){const log=j.export(row.id);assert.equal(log.events[1].i,row.sequence);assert.equal(log.events.at(-1).reason,'off');assert.equal(log.storageError,true);}
+});
+test('Controller restart with logging off preserves archive; toggle within run resumes same session',()=>{
+ const {Journal}=require('../client.js'),st=journalStore(),f=fake(snapshot(),{...conf,diagnosticLog:true});f.ctrl.journal=new Journal(st);
+ f.ctrl.start(false,false);f.step();f.ctrl.stop();const id=f.ctrl.journal.list()[0].id;
+ f.ctrl.setConfig({...conf,diagnosticLog:false});const size=st.length;
+ f.ctrl.start(false,false);f.step();f.ctrl.stop();assert.equal(st.length,size);assert.equal(f.ctrl.journal.export(id).events.at(-1).type,'end');
+ f.ctrl.start(false,false);f.ctrl.setConfig({...conf,diagnosticLog:true});f.step();const id2=f.ctrl.journal.id;
+ f.ctrl.setConfig({...conf,diagnosticLog:false});f.ctrl.setConfig({...conf,diagnosticLog:true});f.step(1000);f.ctrl.stop();
+ assert.notEqual(id,id2);assert.equal(f.ctrl.journal.list().length,2);assert.equal(f.ctrl.journal.export(id2).partial,true);assert.equal(f.ctrl.journal.export(id2).events.filter(x=>x.type==='recording-resumed').length,1);
+});
 const {readPartyTanks,resolveMainTank,tankStatus}=require('../client.js');
 const tankTexture='L2UI_CH3.PartyWnd.party_styleicon3_3';
 function tankFixture(roles){

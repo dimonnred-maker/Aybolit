@@ -95,6 +95,10 @@ PASS Major Group Heal beats ordinary Battle Heal for multiple hurt members
 PASS Silence known ID survives dictionary omission; cure before noncritical battle
 PASS Resource alerts independent, party only, repeat no faster than 60 seconds
 PASS Diagnostic journal opt-in, complete session, chunks, reload, immutable snapshots, no recording after stop
+PASS Journal archive retains newest ten sessions, selects earlier session, reloads, removes only eleventh
+PASS Journal preserves legacy 0.1.14 log and interrupted current session across reload and restart
+PASS Journal quota fallback preserves complete prior sessions in memory and exports by id
+PASS Controller restart with logging off preserves archive; toggle within run resumes same session
 PASS Tank recognition uses exact blue shield and accepts different tank classes
 PASS One tank auto-selected; no tanks or no party yields no selection
 PASS Stale rows, missing textures and invisible role data never guess a single tank
@@ -105,9 +109,10 @@ PASS Unavailable chat retries safely and an automatic stop resets the session ni
 PASS Tank confirmation uses canonical nickname, announces changes and ignores temporary missing data
 PASS Tank confirmation retries failed chat, never repeats a successful send request
 
-106 checks passed
+110 checks passed
 PASS separate settings view, exclusive collapsed submenus, static reference, navigation while running, saved settings and safe reload (DOM mock)
-PASS actual 0.1.14 payload: SHA-256 and 0.1.13 -> 0.1.14 startup update
+PASS diagnostic history, selection and actual JSON download (DOM mock)
+PASS actual 0.1.15 payload: SHA-256 and 0.1.14 -> 0.1.15 startup update
 PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures
 Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.
 PASS syntax and source bundle

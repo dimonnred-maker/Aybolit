@@ -300,23 +300,56 @@
   class Journal {
     constructor(storage){
       this.storage=storage;this.active=false;this.data=null;this.lastSample=-Infinity;this.lastFingerprint=null;this.lastStateAt=-Infinity;this.persisted=0;this.storageError=false;
+      this.id=null;this.sequence=0;this.archive=new Map();this.limit=10;this.revision=0;
     }
     get store(){try{return this.storage??globalThis.sessionStorage;}catch{return null;}}
-    get key(){return 'aybolit-diagnostic-v1';}
+    get key(){return 'aybolit-diagnostic-v2';}
+    get legacyKey(){return 'aybolit-diagnostic-v1';}
+    sessionKey(id){return id==='legacy'?this.legacyKey:this.key+':'+id;}
+    meta(data){const {events,...meta}=data;return {...meta,count:events.length};}
+    readMeta(id){
+      try{const meta=JSON.parse(this.store?.getItem(this.sessionKey(id))??'null');
+        return meta&&Number.isSafeInteger(meta.count)&&meta.count>=0&&typeof meta.startedAt==='string'?meta:null;
+      }catch{return null;}
+    }
+    list(){
+      const entries=new Map();const st=this.store;
+      try{if(st){for(let i=0;i<st.length;i++){
+        const k=st.key(i);const id=k===this.legacyKey?'legacy':k?.startsWith(this.key+':')?k.slice(this.key.length+1):null;
+        if(!id||id.includes(':'))continue;
+        const meta=this.readMeta(id);if(meta)entries.set(id,{...meta,id,sequence:meta.sequence??0,recording:false});
+      }}}catch{/* In-memory copies remain available. */}
+      for(const [id,data] of this.archive)entries.set(id,{...this.meta(data),id,recording:false,storageError:true});
+      if(this.data)entries.set(this.id,{...this.meta(this.data),id:this.id,recording:this.active,storageError:this.storageError});
+      return [...entries.values()].sort((a,b)=>b.sequence-a.sequence||b.startedAt.localeCompare(a.startedAt));
+    }
+    remove(id){
+      const st=this.store,key=this.sessionKey(id);
+      try{if(st){for(let i=st.length-1;i>=0;i--){const k=st.key(i);if(k===key||k?.startsWith(key+':'))st.removeItem(k);}}}catch{this.storageError=true;}
+      this.archive.delete(id);
+    }
+    prune(){for(const meta of this.list().slice(this.limit))this.remove(meta.id);}
+    detach(){
+      if(this.active)this.end('interrupted');
+      if(this.data&&this.storageError)this.archive.set(this.id,this.data);
+      this.data=null;this.id=null;this.persisted=0;this.active=false;this.storageError=false;this.revision++;
+    }
     clear(){
       const st=this.store;
-      try{if(st){for(let i=st.length-1;i>=0;i--){const k=st.key(i);if(k===this.key||k?.startsWith(this.key+':'))st.removeItem(k);}}}catch{this.storageError=true;}
-      this.data=null;this.persisted=0;this.active=false;
+      this.storageError=false;
+      try{if(st){for(let i=st.length-1;i>=0;i--){const k=st.key(i);if(k===this.key||k?.startsWith(this.key+':')||k===this.legacyKey||k?.startsWith(this.legacyKey+':'))st.removeItem(k);}}}catch{this.storageError=true;}
+      this.archive.clear();this.data=null;this.id=null;this.persisted=0;this.active=false;this.revision++;
     }
     start(settings,character,dry,partial){
-      this.clear();this.storageError=false;this.active=true;this.lastSample=-Infinity;this.lastFingerprint=null;this.lastStateAt=-Infinity;
-      this.data={schema:1,version:'0.1.14',character,dry,startedAt:new Date().toISOString(),partial,endedAt:null,events:[]};
-      this.add('start',{settings});this.flush();
+      this.detach();this.sequence=Math.max(this.sequence,...this.list().map(x=>x.sequence??0))+1;
+      this.id=String(this.sequence);this.active=true;this.lastSample=-Infinity;this.lastFingerprint=null;this.lastStateAt=-Infinity;
+      this.data={schema:1,version:'0.1.15',sequence:this.sequence,character,dry,startedAt:new Date().toISOString(),partial,endedAt:null,events:[]};
+      this.add('start',{settings});this.prune();this.flush();this.revision++;
     }
     resume(settings,character,dry){
       if(!this.data||this.data.character!==character){this.start(settings,character,dry,true);return;}
       this.active=true;this.data.endedAt=null;this.data.partial=true;this.lastSample=-Infinity;
-      this.add('recording-resumed',{settings});this.flush();
+      this.add('recording-resumed',{settings});this.flush();this.revision++;
     }
     add(type,data={}){
       if(!this.active)return;
@@ -326,19 +359,18 @@
       if(!this.data||this.storageError||this.persisted===this.data.events.length)return;
       try{
         const st=this.store;if(!st)throw new Error('storage unavailable');
-        const entries=this.data.events;
+        const entries=this.data.events,key=this.sessionKey(this.id);
         // Only rewrite the current unfinished chunk, never the entire session.
         for(let i=Math.floor(this.persisted/64)*64;i<entries.length;i+=64)
-          st.setItem(this.key+':'+Math.floor(i/64),JSON.stringify(entries.slice(i,i+64)));
-        const {events,...meta}=this.data;
-        st.setItem(this.key,JSON.stringify({...meta,count:entries.length}));
+          st.setItem(key+':'+Math.floor(i/64),JSON.stringify(entries.slice(i,i+64)));
+        st.setItem(key,JSON.stringify(this.meta(this.data)));
         this.persisted=entries.length;
       }catch{this.storageError=true;}
     }
     end(reason){
       if(!this.active)return;
       if(reason==='recording-disabled')this.data.partial=true;
-      this.add('end',{reason});this.data.endedAt=new Date().toISOString();this.active=false;this.flush();
+      this.add('end',{reason});this.data.endedAt=new Date().toISOString();this.active=false;this.flush();this.revision++;
     }
     snapshot(s,c,t,choose){
       if(!this.active||t-this.lastSample<1000)return;
@@ -358,12 +390,16 @@
       if(fingerprint!==this.lastFingerprint||t-this.lastStateAt>=15000){this.lastFingerprint=fingerprint;this.lastStateAt=t;this.add('state',{t,...state});}
       this.flush();
     }
-    export(){
-      if(this.data){if(this.active)this.flush();return {...this.data,recording:this.active,storageError:this.storageError};}
+    export(id){
+      id=id??this.list()[0]?.id;
+      if(!id)return null;
+      if(this.data&&id===this.id){if(this.active)this.flush();return {...this.data,recording:this.active,storageError:this.storageError};}
+      if(this.archive.has(id))return {...this.archive.get(id),recording:false,storageError:true};
       try{
-        const st=this.store,meta=JSON.parse(st?.getItem(this.key)??'null');if(!meta)return null;
-        const events=[];for(let i=0;i<Math.ceil(meta.count/64);i++)events.push(...JSON.parse(st.getItem(this.key+':'+i)||'[]'));
-        return {...meta,events,recording:false,interrupted:!meta.endedAt,storageError:events.length!==meta.count};
+        const st=this.store,meta=this.readMeta(id);if(!meta)return null;
+        const key=this.sessionKey(id),events=[];
+        for(let i=0;i<Math.ceil(meta.count/64);i++)events.push(...JSON.parse(st.getItem(key+':'+i)||'[]'));
+        return {...meta,events:events.slice(0,meta.count),recording:false,interrupted:!meta.endedAt,storageError:events.length<meta.count};
       }catch{return null;}
     }
   }
@@ -444,7 +480,7 @@
       this.config=C.cycleConfig(this.settings,this.rng);this.cycleHadCare=false;this.groupContinuing=false;
       this.effects=new C.Effects();this.prayerDue=0;this.running=true;this.dry=dry;this.game=s.game;this.network=s.network;this.character=s.self.id;this.active=new Set();this.loss.clear();this.blocked.clear();this.settling.clear();this.pending=null;this.errors=0;this.last=s;this.logs=[];this.shotRequests.clear();this.shotNotice='';
       this.tankAlertSent=false;this.tankAlertNext=-Infinity;this.tankConfirmedId=null;this.tankConfirmNext=-Infinity;
-      this.resourceNotices.clear();this.journal.data=null;this.journal.persisted=0;
+      this.resourceNotices.clear();this.journal.detach();
       if(this.settings.diagnosticLog)this.journal.start(this.settings,this.character,dry,false);
       this.log(dry?'Симуляция: команды не отправляются':'Лечение включено');
       this.status=dry?'Симуляция':'Активен';

@@ -32,8 +32,8 @@
     .status{display:flex;gap:7px;align-items:center;color:#c3d6c9;font-size:12px;min-height:20px;overflow-wrap:anywhere}.dot{width:8px;height:8px;border-radius:50%;background:#7b8981;flex:none}.dot.on{background:#68db93;box-shadow:0 0 7px #68db9366}
     .actions{display:flex;margin:9px 0}.actions button{width:100%}.actions button{border-radius:7px;padding:8px 6px;font-weight:750;border:1px solid #51685b;background:#2c3b32}.actions .start{background:#70d69b;border-color:#70d69b;color:#10271b}.actions .stop{background:#a54141;border-color:#b85757;color:#fff}
     .quiet{color:#9eaea3;font-size:11px}
-    details{border-top:1px solid #324339;margin-top:10px;padding-top:8px}summary{cursor:pointer;color:#cce0d1;font-weight:650;user-select:none}.settings{padding-top:7px;display:grid;gap:6px}.setting{display:flex;justify-content:space-between;align-items:center;gap:7px;min-height:25px;font-size:11px}.setting input[type=number]{width:48px;min-width:0;flex:none;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px;text-align:right}.setting input[type=checkbox]{accent-color:#70d69b;width:15px;height:15px;margin:0;flex:none}.setting small{color:#9aac9f}.setting .label{flex:1;min-width:0;overflow-wrap:anywhere}.setting.range{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:4px;justify-items:stretch}.setting.range .label{grid-column:1/-1}.setting.range input[type=number]{width:100%;text-align:center}.setting.range .quiet{text-align:center}.setting.tank{display:grid;grid-template-columns:minmax(0,1fr);gap:4px}.setting.tank input{width:100%;min-width:0;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px}.settings{grid-template-columns:minmax(0,1fr)}.reset{max-width:100%;white-space:normal;overflow-wrap:anywhere;font-size:11px;background:#223229;border:1px solid #43584a;border-radius:5px;padding:6px}.foot{font-size:10px;color:#9bad9f;margin-top:8px}.check{display:flex;align-items:center;gap:6px;font-size:11px;color:#b8c9bc}.check input{accent-color:#70d69b;margin:0;flex:none}.warning{color:#e3ba76}
-    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.14 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
+    details{border-top:1px solid #324339;margin-top:10px;padding-top:8px}summary{cursor:pointer;color:#cce0d1;font-weight:650;user-select:none}.settings{padding-top:7px;display:grid;gap:6px}.setting{display:flex;justify-content:space-between;align-items:center;gap:7px;min-height:25px;font-size:11px}.setting input[type=number]{width:48px;min-width:0;flex:none;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px;text-align:right}.setting input[type=checkbox]{accent-color:#70d69b;width:15px;height:15px;margin:0;flex:none}.setting small{color:#9aac9f}.setting .label{flex:1;min-width:0;overflow-wrap:anywhere}.setting.range{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:4px;justify-items:stretch}.setting.range .label{grid-column:1/-1}.setting.range input[type=number]{width:100%;text-align:center}.setting.range .quiet{text-align:center}.setting.tank{display:grid;grid-template-columns:minmax(0,1fr);gap:4px}.setting.tank input{width:100%;min-width:0;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px}.settings{grid-template-columns:minmax(0,1fr)}.reset{max-width:100%;white-space:normal;overflow-wrap:anywhere;font-size:11px;background:#223229;border:1px solid #43584a;border-radius:5px;padding:6px}.log-select{width:100%;min-width:0;margin:6px 0;padding:4px;background:#1a251e;color:#eef6ee;border:1px solid #486052;border-radius:4px;font-size:11px}.foot{font-size:10px;color:#9bad9f;margin-top:8px}.check{display:flex;align-items:center;gap:6px;font-size:11px;color:#b8c9bc}.check input{accent-color:#70d69b;margin:0;flex:none}.warning{color:#e3ba76}
+    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.15 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
     <div class="body" id="body"><div class="status"><span class="dot" id="dot"></span><span id="status">Ожидаем клиент</span></div>
     <div class="actions"><button class="start" id="toggle">Включить</button></div>
     <div class="warning quiet" id="shotWarning" style="margin-top:5px" hidden></div>
@@ -47,7 +47,7 @@
       <details id="healingSettings"><summary>Лечение</summary><div id="settings" class="settings"></div></details>
       <details id="generalSettings"><summary>Общие настройки</summary>
         <div id="general" class="settings"><label class="check"><input type="checkbox" id="dry">Тест без игровых команд</label></div>
-        <details id="diagnostics"><summary>Диагностика</summary><div id="diagnosticSettings" class="settings"></div><button class="reset" id="downloadLog">Скачать JSON последней сессии</button> <button class="reset" id="clearLog">Очистить лог</button><div class="quiet" id="logStatus"></div></details>
+        <details id="diagnostics"><summary>Диагностика</summary><div id="diagnosticSettings" class="settings"></div><label class="quiet" for="logSession">Последние 10 сессий</label><select class="log-select" id="logSession" aria-label="Выбрать сессию диагностики"></select><button class="reset" id="downloadLog">Скачать JSON сессии</button> <button class="reset" id="clearLog">Очистить архив</button><div class="quiet" id="logStatus"></div></details>
       </details>
       <button class="reset settings-reset" id="reset">Вернуть стандартные настройки</button>
     </div>
@@ -57,7 +57,7 @@
   for(const d of Object.values(C.SKILLS))$('skills').append(el('li','',d.name));
   function render(){
     const s=controller.peek();
-    if(controller.journal?.storageError)$('logStatus').textContent='Хранилище недоступно/переполнено: скачайте лог до закрытия страницы.';
+    if($('diagnostics').open)refreshLogs();
     $('status').textContent=controller.running?controller.status:s?(controller.status==='Остановлен'?'Готов к запуску':controller.status):'Ожидаем игровой клиент';
     $('dot').classList.toggle('on',controller.running);$('toggle').disabled=!controller.running&&(!s||!C.alive(s.self));$('toggle').textContent=controller.running?'Выключить':'Включить';$('toggle').className=controller.running?'stop':'start';$('toggle').setAttribute('aria-pressed',String(controller.running));$('mini').classList.toggle('on',controller.running);$('miniStatus').textContent=controller.running?(controller.dry?'ТЕСТ':'ВКЛ'):'ВЫКЛ';$('dry').disabled=controller.running;
     // Vital signs, resources and cast state are still read by the controller;
@@ -103,15 +103,34 @@
   const logRow=el('label','setting');logRow.append(el('span','label','Сохранять диагностический лог'));
   const logCheck=el('input');logCheck.type='checkbox';logRow.append(logCheck);$('diagnosticSettings').append(logRow);
   controls.push({k:'diagnosticLog',input:logCheck,kind:'flag'});logCheck.addEventListener('change',()=>apply({...settings,diagnosticLog:logCheck.checked}));
+  let logRevision=-1,logLatest=null,logEntries=[];
+  function refreshLogs(force=false){
+    const journal=controller.journal;if(!journal)return;
+    if(force||logRevision!==journal.revision){
+      const selector=$('logSession'),selected=selector.value,previousLatest=logLatest;
+      logEntries=journal.list();logLatest=logEntries[0]?.id??null;logRevision=journal.revision;
+      selector.replaceChildren();
+      for(const meta of logEntries){
+        const stamp=new Date(meta.startedAt).toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'});
+        const option=el('option','',stamp+(meta.recording?' · запись':meta.partial?' · неполная':!meta.endedAt?' · прервана':''));
+        option.value=meta.id;option.title=meta.startedAt;selector.append(option);
+      }
+      selector.value=selected!==previousLatest&&logEntries.some(x=>x.id===selected)?selected:logLatest??'';
+      selector.disabled=!logEntries.length;$('downloadLog').disabled=!logEntries.length;$('clearLog').disabled=!logEntries.length;
+    }
+    $('logStatus').textContent=journal.storageError||logEntries.some(x=>x.storageError)?'Хранилище переполнено или недоступно: часть архива только в памяти. Скачайте до перезагрузки.':`Сохранено: ${logEntries.length} из 10`;
+  }
+  $('diagnostics').addEventListener('toggle',()=>{if($('diagnostics').open)refreshLogs(true);});
   $('downloadLog').addEventListener('click',()=>{
-    const data=controller.journal.export();if(!data){$('logStatus').textContent='Нет записанной сессии';return;}
+    refreshLogs();const data=controller.journal.export($('logSession').value||undefined);if(!data){$('logStatus').textContent='Нет записанной сессии';return;}
     const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
-    const a=el('a');a.href=url;a.download='Aybolit-session-'+data.startedAt.replace(/[:.]/g,'-')+'.json';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    const a=el('a');a.href=url;a.download='Aybolit-session-'+data.startedAt.replace(/[:.]/g,'-')+(data.sequence?'-'+data.sequence:'')+'.json';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
   });
   $('clearLog').addEventListener('click',()=>{
+    if(!window.confirm('Удалить все сохранённые диагностические сессии?'))return;
     controller.journal.clear();
     if(controller.running&&settings.diagnosticLog)controller.journal.start(settings,controller.character,controller.dry,true);
-    $('logStatus').textContent='Журнал очищен';
+    refreshLogs(true);
   });
   const flushJournal=()=>{if(controller.journal?.active)controller.journal.end('pagehide');};
   window.addEventListener('pagehide',flushJournal);
