@@ -805,7 +805,7 @@ test('Startup chat once per session, on joining party, never in dry run or solo'
  const f=fake(snapshot(undefined,{inParty:false}));const messages=[];
  f.a.sendPartyAlert=(_,msg)=>{messages.push(msg);return true;};
  f.ctrl.start(false,false);f.step();assert.deepEqual(messages,[]);
- f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.25 активирован===']);
+ f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.26 активирован===']);
  f.ctrl.stop();f.ctrl.stop();assert.equal(messages.at(-1),'===Бот "Айболит" выключен===');assert.equal(messages.length,2);
  f.ctrl.start(true,false);f.step();assert.equal(messages.length,2);
  f.ctrl.stop();f.ctrl.start(false,false);f.step();assert.equal(messages.length,3);
@@ -987,15 +987,16 @@ test('Res offer deduplicated until observed revival, new death is announced agai
  f.s.group[1]=person(2,5000);f.step();f.s.group[1]=corpse(2);f.step();assert.equal(f.requests.length,2);
  f.begin(1016,2);f.step(900);assert.equal(f.messages.filter(x=>x==='===Воскрешаю Dead2===').length,2);
 });
-test('Only selected tank aggro starts raid; shield first; native burn zero starts 15s timer',()=>{
+test('Only selected tank aggro starts raid; shield first; native burn zero starts 10s timer',()=>{
  const f=auxFake(raidGroup(),{boss},{celestial:true,manaBurn:true});
  f.aggro(3);f.step();assert.deepEqual(f.requests,[]);
  f.aggro();f.step();assert.deepEqual(f.requests,[['cast',1418]]);
  f.begin(1418,2);f.s.group[1].celestial=true;f.s.skills.celestial.ready=false;f.step(850);assert.deepEqual(f.requests.at(-1),['enemy',99]);
  f.s.target=99;f.step();assert.deepEqual(f.requests.at(-1),['cast',1398]);f.begin(1398,99);
  f.result(0);f.step(850);assert(f.ctrl.raid.depleted);assert.deepEqual(f.messages.filter(x=>/Жгу ману|Мана сожжена/.test(x)),['===Жгу ману===','===Мана сожжена===']);
- const count=f.requests.length;f.aggro();f.step(14000);assert.equal(f.requests.length,count);
- f.step(151);assert.deepEqual(f.requests.at(-1),['cast',1398]);f.begin(1398,99);f.result(100);f.step(1000);assert(f.ctrl.raid.depleted);
+ const count=f.requests.length;f.aggro();f.step(9149);assert.equal(f.requests.length,count);
+ f.step(1);assert.equal(f.requests.length,count+1);assert.deepEqual(f.requests.at(-1),['cast',1398]);f.begin(1398,99);f.result(100);f.step(1000);assert(f.ctrl.raid.depleted);
+ const second=f.requests.length;f.step(8999);assert.equal(f.requests.length,second);f.step(1);assert.equal(f.requests.length,second+1);
  assert.equal(f.messages.filter(x=>x==='===Мана сожжена===').length,1);
 });
 test('Mana Burn runs without shield, prioritizes any heal, ignores unrelated zeros',()=>{
@@ -1009,8 +1010,8 @@ test('Mana Burn late real start on same boss recovers timeout, unrelated target 
  f.aggro();f.step();f.step(1250);assert(f.ctrl.blocked.has('manaBurn:99'));
  f.begin(1398,100);f.result(0);assert(!f.ctrl.raid.depleted);
  f.begin(1398,99);assert(!f.ctrl.blocked.has('manaBurn:99'));f.result(0);assert(f.ctrl.raid.depleted);
- const count=f.requests.length;f.step(14900);assert.equal(f.requests.length,count);
- f.step(101);assert.equal(f.requests.length,count+1);
+ const count=f.requests.length;f.step(9999);assert.equal(f.requests.length,count);
+ f.step(1);assert.equal(f.requests.length,count+1);
 });
 test('Overlapping uncorrelated Mana Burn messages cannot falsely mark the current boss empty',()=>{
  const f=auxFake(raidGroup(),{boss,target:99},{manaBurn:true});

@@ -2,11 +2,11 @@ PASS Noblesse duplicate cache survives chat UI replacement and native exceptions
 
 178 checks passed
 Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.
-PASS actual 0.1.25 payload: SHA-256 and 0.1.24 -> 0.1.25 startup update
+PASS actual 0.1.26 payload: SHA-256 and 0.1.25 -> 0.1.26 startup update
 PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures
 PASS separate settings view, main-screen collapsed diagnostics, static reference, navigation while running, saved settings and safe reload (DOM mock)
 PASS diagnostic history, selection and actual JSON download (DOM mock)
 PASS JavaScript syntax
-c8392fe39e4f2ca53e8278ffd73cb1f5f48569de968838a7efce0a70ba08a59b  Aybolit.payload.js
-9fc31736117e5fc832b7fffc48d99ef6dc3430b1e451e0e66009cd4375694265  Aybolit.user.js
-BLOCKED: tests/browser.js — Chromium executable unavailable in current environment; live game test pending.
+c62a84292eeb8edd97627abd203e29cc099a807319ef04f5b3b757c09245a9ee  Aybolit.payload.js
+c3c90019baa3b35862c1ad16325d7dab478d97666a9a70afda11f8647dc30c2c  Aybolit.user.js
+Live game test pending; browser integration not rerun for interval-only change.

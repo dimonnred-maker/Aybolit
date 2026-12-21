@@ -57,6 +57,7 @@
     if (!a || !b || ![a.x,a.y,a.z,b.x,b.y,b.z].every(finite)) return null;
     return Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
   }
+  const MANA_BURN_INTERVAL=10000;
   const RAID_IDS=new Set([29001,29006,29014,29019,29066,29067,29068,29020,29025,29022,29028,29045,29046,29047,29054,29095,22215,22216,22217]);
   const AUX=new Set(['celestial','manaBurn','resurrection','massResurrection','noblesse']);
   const RES=new Set(['resurrection','massResurrection']);
@@ -64,7 +65,7 @@
   const NOBLESSE_REQUEST_TTL=60000, NOBLESSE_CONFIRM_TTL=10000;
   const OATH_ID=49807, OATH_DELAY=5000, OATH_STOP_WAIT=1800;
   const ATTACK_MESSAGE='===МЕНЯ БЬЮТ===';
-  const VERSION='0.1.25';
+  const VERSION='0.1.26';
   const START_MESSAGE='===Бот "Айболит" версия '+VERSION+' активирован===';
   const STOP_MESSAGE='===Бот "Айболит" выключен===';
   const ALERT_INTERVAL=10000, ALERT_MAX_AGE=1000, FOLLOW_STOP_TIMEOUT=30000;
@@ -949,7 +950,7 @@
       if(!finite(s.boss?.distance)||s.boss.distance>(k?.range??SKILLS.manaBurn.range))why.push('range');
       if(this.blocked.has('manaBurn:'+r.bossId)||this.blocked.has('target:'+r.bossId))why.push('backoff');
       if(this.burnTicket)why.push('waiting-result');
-      if(r.depleted&&t-r.lastBurn<15000)why.push('maintenance-interval');
+      if(r.depleted&&t-r.lastBurn<MANA_BURN_INTERVAL)why.push('maintenance-interval');
       if(decision&&decision.key!=='manaBurn')why.push('priority:'+decision.key);
       if(this.active.size||this.settling.size)why.push('healing-cycle');
       if(s.cast>0||this.pending)why.push('cast-or-selection');
@@ -988,7 +989,7 @@
         }
       }
       if(r&&s.boss?.id===r.bossId&&C.alive(tank)){
-        if(this.burnCleanup&&ready('manaBurn',r.bossId)&&!this.burnTicket&&finite(s.boss.distance)&&s.boss.distance<=range('manaBurn')&&(!r.depleted||t-r.lastBurn>=15000))return action('manaBurn',r.bossId);
+        if(this.burnCleanup&&ready('manaBurn',r.bossId)&&!this.burnTicket&&finite(s.boss.distance)&&s.boss.distance<=range('manaBurn')&&(!r.depleted||t-r.lastBurn>=MANA_BURN_INTERVAL))return action('manaBurn',r.bossId);
       }
       return normal;
     }
