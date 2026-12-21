@@ -64,7 +64,7 @@ const fs=require('node:fs');const os=require('node:os');const path=require('node
  assert.deepEqual(await page.evaluate(()=>window.mockCalls.filter(x=>x[0]==='target')),[['target',20],['target',20]]);
  await page.evaluate(()=>window.mockClient.n.combat.readAttackHit({targetObjectId:10,damage:100,isMiss:false}));
  await page.waitForTimeout(200);
- assert.deepEqual(await page.evaluate(()=>window.mockCalls.at(-1)),['chat',4,'=====МЕНЯ БЬЮТ=====',0]);
+ assert.deepEqual(await page.evaluate(()=>window.mockCalls.at(-1)),['chat',4,'===МЕНЯ БЬЮТ===',0]);
  await panel.getByRole('button',{name:'Выключить'}).click();
  assert.deepEqual(await page.evaluate(()=>window.mockCalls.filter(x=>x[0]==='move').at(-1)),['move',{x:30,y:0,z:0},{x:0,y:0,z:0}]);
  await panel.locator('#backMain').click();

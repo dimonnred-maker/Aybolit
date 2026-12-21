@@ -136,10 +136,18 @@ PASS Native cast unrelated gauge and busy actor are never bypassed; late stop re
 PASS Critical settling patient does not lose turn to ordinary single heal
 PASS No selected tank means no following or oath, ordinary healing remains active
 PASS Oath follows selected tank, not party leader
+PASS Resurrection needs a visible corpse in range; 1–2 single, 3+ mass, 750 inclusive
+PASS Resurrection never sacrifices healing, even when heal is unavailable; started res is locked
+PASS Res offer deduplicated until observed revival, new death is announced again
+PASS Only selected tank aggro starts raid; shield first; native burn zero starts 15s timer
+PASS Mana Burn runs without shield, prioritizes any heal, ignores unrelated zeros
+PASS Old boss zero does not deplete new boss; wait for old result before another cast
+PASS Auxiliary target confirmation yields to an ordinary heal and mass res is not cast for two
+PASS Native observers preserve original arguments and results, reject Aura of Hate and restore hooks
 
-138 checks passed
+146 checks passed
 Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.
-PASS actual 0.1.19 payload: SHA-256 and 0.1.18 -> 0.1.19 startup update
+PASS actual 0.1.20 payload: SHA-256 and 0.1.19 -> 0.1.20 startup update
 PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures
 PASS separate settings view, main-screen collapsed diagnostics, static reference, navigation while running, saved settings and safe reload (DOM mock)
 PASS diagnostic history, selection and actual JSON download (DOM mock)

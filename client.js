@@ -57,18 +57,22 @@
     if (!a || !b || ![a.x,a.y,a.z,b.x,b.y,b.z].every(finite)) return null;
     return Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
   }
+  const RAID_IDS=new Set([29001,29006,29014,29019,29066,29067,29068,29020,29025,29022,29028,29045,29046,29047,29054,29095,22215,22216,22217]);
+  const AUX=new Set(['celestial','manaBurn','resurrection','massResurrection']);
+  const RES=new Set(['resurrection','massResurrection']);
+  const bossValid=(a,strings)=>!!a&&a.isRemoved===false&&a.isDead===false&&a.isAttackable===true&&a.npcId>0&&(RAID_IDS.has(a.npcId)||strings?.npcTitles?.[a.npcId]==='Raid Boss');
   const OATH_ID=49807, OATH_DELAY=5000, OATH_STOP_WAIT=1800;
-  const ATTACK_MESSAGE='=====МЕНЯ БЬЮТ=====';
-  const VERSION='0.1.19';
-  const START_MESSAGE='=====Бот "Айболит" версия '+VERSION+' активирован=====';
-  const STOP_MESSAGE='=====Бот "Айболит" выключен=====';
+  const ATTACK_MESSAGE='===МЕНЯ БЬЮТ===';
+  const VERSION='0.1.20';
+  const START_MESSAGE='===БОТ "АЙБОЛИТ" ВЕРСИЯ '+VERSION+' АКТИВИРОВАН===';
+  const STOP_MESSAGE='===БОТ "АЙБОЛИТ" ВЫКЛЮЧЕН===';
   const ALERT_INTERVAL=10000, ALERT_MAX_AGE=1000, FOLLOW_STOP_TIMEOUT=30000;
   function inParty(n,id){
     const members=n?.community?.partyMembers;
     return members instanceof Map && [...members.values()].some(p=>p?.objectId>0&&p.objectId!==id);
   }
   const TANK_TEXTURE='L2UI_CH3.PartyWnd.party_styleicon3_3';
-  const TANK_MESSAGE='=====НЕ УКАЗАН ОСНОВНОЙ ТАНК=====';
+  const TANK_MESSAGE='===НЕ УКАЗАН ОСНОВНОЙ ТАНК===';
   // Read the actual role icon, not the character's name, party position or leader.
   // Unknown/unrendered rows must not turn a partial roster into a single tank.
   function readPartyTanks(n,selfId){
@@ -130,7 +134,7 @@
       const game=this.getGame(), network=game?.manNetwork;
       return {game,network,character:network?.actors?.userInfo?.objectId};
     }
-    capture(tankName='') {
+    capture(tankName='',bossId=null) {
       const g = this.getGame(), n=g?.manNetwork, u=g?.manGUI, me=n?.actors?.userInfo;
       if (!n?.actors?.inWorld || !me?.objectId || !(n.community?.partyMembers instanceof Map) ||
           !(n.items?.inventory instanceof Map) || !(n.items?.sharedItemReuse instanceof Map) || !(n.items?.skills instanceof Map) ||
@@ -150,7 +154,9 @@
         // Only a currently present, non-removed world actor is a valid spatial target.
         const actor = n.actors.objects?.get?.(p.objectId);
         const live = actor?.objectId===p.objectId && actor.isRemoved===false;
-        group.push(vitals(p,false,live?distance(n.deps?.render?.player?.position??me,actor.actor?.position??actor.position):null,live?actor:undefined));
+        const member=vitals(p,false,live?distance(n.deps?.render?.player?.position??me,actor.actor?.position??actor.position):null,live?actor:undefined);
+        member.corpse=live&&actor.isDead===true&&p.curHp===0;
+        group.push(member);
       }
       let strings;
       try { strings=n.ui?.getStrings?.(); } catch { /* game resources may still be loading */ }
@@ -173,7 +179,8 @@
         const row=Array.isArray(rows)?rows.find(r=>r.member?.objectId===p.id):null;
         const networkEffects=n.community?.partyEffects?.get?.(p.id);
         const fallback=Array.isArray(networkEffects)&&networkEffects.every(x=>finite(x?.id)&&finite(x?.level))?networkEffects:null;
-        p.effects=readEffects(Array.isArray(row?.arrEffects)?row.arrEffects:fallback);
+        const raw=Array.isArray(row?.arrEffects)?row.arrEffects:fallback;
+        p.effects=readEffects(raw);p.celestial=Array.isArray(raw)?raw.some(e=>e.id===1418):null;
       }
       const skills={};
       for (const [k,d] of Object.entries(SKILLS)) {
@@ -188,7 +195,7 @@
         const ratio=me.castSpd>0?532/me.castSpd:1;
         const time=d.time*ratio; // all measured on this client at 532 Cast Speed
         skills[k]={level,ready:cooldown===0,cooldown,mp:finite(info?.mpConsume)&&info.mpConsume>=0?info.mpConsume:d.mp,
-          heal:estimatedHeal,time,cdStart:cd?.startedAt??null};
+          range:k==='massResurrection'?750:finite(info?.range)&&info.range>0?info.range:d.range,heal:estimatedHeal,time,cdStart:cd?.startedAt??null};
       }
       const oathLevel=u.knownSkills.get(OATH_ID), oathLearned=n.items.skills.get(OATH_ID);
       const oathCd=u.skillCoolTimes.get(`${OATH_ID}:${oathLevel}`);
@@ -201,11 +208,24 @@
       const tankRoster=readPartyTanks(n,me.objectId), tankId=resolveMainTank(tankRoster,tankName).tank?.id;
       const selfActor=n.actors.objects?.get?.(me.objectId);
       const nativeIdle=selfActor?.objectId===me.objectId&&selfActor.isRemoved===false&&selfActor.skill===null&&selfActor.pendingSkill===null;
-      return {game:g,network:n, self:group[0],group,skills,oath,tankRoster,tankName,inParty:inParty(n,me.objectId),follow:followState(n,me,tankId),cast,castStart:gauge?.startedAt??null,nativeIdle,target:n.getTargetId(),
+      const enemy=n.actors.objects?.get?.(bossId);
+      const boss=bossValid(enemy,strings)?{id:enemy.objectId,npcId:enemy.npcId,name:enemy.name,distance:distance(n.deps?.render?.player?.position??me,enemy.actor?.position??enemy.position)}:null;
+      return {boss,game:g,network:n, self:group[0],group,skills,oath,tankRoster,tankName,inParty:inParty(n,me.objectId),follow:followState(n,me,tankId),cast,castStart:gauge?.startedAt??null,nativeIdle,target:n.getTargetId(),
         castSpd:me.castSpd, shots:blessedShotState(n,strings), ore:itemCount(inv,ITEMS.ore), potions:itemCount(inv,ITEMS.mana), holyWater:itemCount(inv,ITEMS.holyWater),
         potionObjectId:pot?.objectId??null,potionCooldown:itemCooldown(n.items.sharedItemReuse,ITEMS.mana,this.now()),potionReceived:pc?.receivedAt??null};
     }
     select(s,id) { if(s.network.getTargetId()!==id)s.network.requestPartyMemberAction(id,false,false); }
+    selectEnemy(s,id) {
+      if(s.network.getTargetId()!==id)s.network.session.game.action(id,s.network.deps.render.player.position,false);
+    }
+    observeBurnResults(n,notify){
+      const o=n?.community,key='readSystemMessage',original=o?.[key];
+      if(typeof original!=='function')return null;
+      const own=Object.getOwnPropertyDescriptor(o,key);
+      const wrapper=function(...args){const result=original.apply(this,args);try{if(result?.id===1867)notify(result);}catch{}return result;};
+      o[key]=wrapper;if(o[key]!==wrapper)return null;
+      return ()=>{if(o[key]===wrapper){if(own)Object.defineProperty(o,key,own);else delete o[key];}};
+    }
     cast(s,id) { s.network.combat.useSkill(id); }
     drink(s) { s.network.useItem(s.potionObjectId); }
     startFollow(s,id) {
@@ -239,7 +259,9 @@
       const clean=[];
       const emit=(type,id,skill,targetId,seconds,transient,castRef)=>{
         const me=n.actors?.userInfo;
-        if(!n.actors?.inWorld||!me||id!==me.objectId||me.curHp<=0||me.isDead||me.isAlikeDead)return;
+        if(!n.actors?.inWorld||!me||me.curHp<=0||me.isDead||me.isAlikeDead)return;
+        if(type==='start'&&id!==me.objectId&&skill===28&&n.community?.partyMembers?.has(id)){notify({type:'aggro',casterId:id,targetId});return;}
+        if(id!==me.objectId)return;
         if(type==='start'&&(transient||!Object.values(SKILLS).some(d=>d.id===skill)||!finite(seconds)||seconds<0||seconds>60))return;
         notify({type,skill,targetId,duration:seconds*1000,castRef});
       };
@@ -457,14 +479,14 @@
       const decision=choose(), f=s.follow;
       const state={
         thresholds:c.config,active:[...c.active],emergencyCare:[...c.emergencyCare],settling:[...c.settling.keys()],blocked:[...c.blocked],
-        group:s.group.map(p=>({id:p.id,name:p.name,hp:p.hp,maxHp:p.maxHp,mp:p.mp,maxMp:p.maxMp,distance:p.distance,dead:p.dead,lossRate:p.lossRate??0,effects:p.effects??null,magicBlocked:!!p.magicBlocked})),
+        group:s.group.map(p=>({id:p.id,name:p.name,hp:p.hp,maxHp:p.maxHp,mp:p.mp,maxMp:p.maxMp,distance:p.distance,dead:p.dead,corpse:!!p.corpse,celestial:p.celestial??null,lossRate:p.lossRate??0,effects:p.effects??null,magicBlocked:!!p.magicBlocked})),
         skills:Object.fromEntries(Object.entries(s.skills).map(([k,v])=>[k,{level:v.level,ready:v.ready,cooldown:v.cooldown,mp:v.mp,time:v.time}])),
         resources:{ore:s.ore,holyWater:s.holyWater,potions:s.potions,potionCooldown:s.potionCooldown,shots:s.shots},
         target:s.target,cast:s.cast,phase:c.pending?.phase??null,pending:c.pending?.action?.key??null,potionPending:!!c.potionPending,
         nativeObserver:!!c.skillCleanup,stateObserver:!!c.stateCleanup,nativeCast:!!c.pending?.nativeStart,visibility:globalThis.document?.visibilityState??null,tickGap:c.tickGap??null,
         decision:decision?{key:decision.key,targetId:decision.targetId,reason:decision.reason,affected:decision.affected}:null,
         follow:f?{leaderId:f.leaderId,distance:f.distance,available:f.leaderAvailable,following:f.followingLeader,otherActor:!!f.desiredActor&&!f.followingLeader,moving:f.locomotion,teleporting:f.teleporting,suspended:!!c.followRun?.suspended}:null,
-        mainTank:resolveMainTank(s.tankRoster,c.tankName),oath:s.oath,oathPhase:c.oathCast?.phase??c.oathQueue?.phase??null,status:c.status
+        raid:c.raid?{boss:s.boss,shieldWanted:!!c.raid.shieldWanted,depleted:c.raid.depleted,lastBurn:finite(c.raid.lastBurn)?c.raid.lastBurn:null,waitingResult:!!c.burnTicket}:null,resurrectionWait:[...c.resWait],mainTank:resolveMainTank(s.tankRoster,c.tankName),oath:s.oath,oathPhase:c.oathCast?.phase??c.oathQueue?.phase??null,status:c.status
       };
       const fingerprint=JSON.stringify({...state,tickGap:undefined});
       if(fingerprint!==this.lastFingerprint||t-this.lastStateAt>=15000){this.lastFingerprint=fingerprint;this.lastStateAt=t;this.add('state',{t,...state});}
@@ -495,7 +517,7 @@
       this.hitCleanup=null;this.hitToken=null;this.hitPending=null;this.lastHit=-Infinity;this.lastAlert=-Infinity;
       this.tankName='';this.tankAlertSent=false;this.tankAlertNext=-Infinity;this.tankConfirmedId=null;this.tankConfirmNext=-Infinity;
       this.startNoticeSent=false;this.startNoticeNext=-Infinity;this.potionPending=null;
-      this.resourceNotices=new Map();this.journal=new Journal();this.pending=null;this.last=null;this.shotRequests=new Map();this.shotNotice='';this.logs=[];this.status='Остановлен';this.timer=null;this.errors=0;
+      this.raid=null;this.burnTicket=null;this.burnCleanup=null;this.resWait=new Map();this.resourceNotices=new Map();this.journal=new Journal();this.pending=null;this.last=null;this.shotRequests=new Map();this.shotNotice='';this.logs=[];this.status='Остановлен';this.timer=null;this.errors=0;
     }
     log(line) { if(this.journal.active)this.journal.add('event',{line}); }
     setConfig(settings) {
@@ -528,7 +550,7 @@
       q.cureNotified=true;
       const p=s.group.find(p=>p.id===q.action.targetId);
       if(!p?.name)return;
-      const msg='=====СНИМАЮ '+q.action.debuff.toUpperCase()+' С '+p.name+' ('+SKILLS[q.action.key].name.toUpperCase()+')=====';
+      const msg='===СНИМАЮ '+q.action.debuff.toUpperCase()+' С '+p.name+' ('+SKILLS[q.action.key].name.toUpperCase()+')===';
       try{if(this.adapter.sendPartyAlert?.(s,msg))this.log('Чат группы: '+msg);}
       catch{this.log('Оповещение о дебафе: чат недоступен');}
     }
@@ -541,7 +563,7 @@
         // clear the last announcement, so the same tank is not announced again.
         if(choice.tank.id===this.tankConfirmedId||t<this.tankConfirmNext)return;
         this.tankConfirmNext=t+5000;
-        const message='=====ТАНК ОПРЕДЕЛЕН: '+choice.tank.name+'=====';
+        const message='===ТАНК ОПРЕДЕЛЕН: '+choice.tank.name+'===';
         try{
           if(this.adapter.sendPartyAlert?.(s,message)){
             this.tankConfirmedId=choice.tank.id;this.tankConfirmNext=-Infinity;this.log('Чат группы: '+message);
@@ -567,7 +589,7 @@
       if(this.active.size)this.cycleHadCare=true;
     }
     capture(){
-      const s=this.adapter.capture(this.tankName);
+      const s=this.adapter.capture(this.tankName,this.raid?.bossId);
       if(!s)return s;
       if(this.staleGauge!==null&&this.staleGauge!==undefined){
         if(s.castStart!==this.staleGauge||s.cast===0)this.staleGauge=null;
@@ -589,11 +611,11 @@
       this.effects=new C.Effects();this.prayerDue=0;this.running=true;this.dry=dry;this.game=s.game;this.network=s.network;this.character=s.self.id;this.active=new Set();this.emergencyCare.clear();this.loss.clear();this.blocked.clear();this.settling.clear();this.pending=null;this.errors=0;this.last=s;this.logs=[];this.shotRequests.clear();this.shotNotice='';
       this.tankAlertSent=false;this.tankAlertNext=-Infinity;this.tankConfirmedId=null;this.tankConfirmNext=-Infinity;
       this.startNoticeSent=false;this.startNoticeNext=-Infinity;this.potionPending=null;
-      this.resourceNotices.clear();this.journal.detach();
+      this.raid=null;this.burnTicket=null;this.resWait.clear();this.resourceNotices.clear();this.journal.detach();
       if(this.settings.diagnosticLog)this.journal.start(this.settings,this.character,dry,false);
       this.log(dry?'Симуляция: команды не отправляются':'Лечение включено');
       this.status=dry?'Симуляция':'Активен';
-      this.lastTick=null;this.tickGap=null;this.syncSkillHook();this.syncStateHook();this.syncHitHook();this.syncOathHook();
+      this.lastTick=null;this.tickGap=null;this.syncSkillHook();this.syncStateHook();this.syncHitHook();this.syncOathHook();this.syncBurnHook();
       if(autoTimer){
         this.timer=setInterval(()=>this.tick(),POLL);
         this.resumeWake=()=>this.queueWake();
@@ -607,7 +629,7 @@
       const wasRunning=this.running;
       clearInterval(this.timer);this.timer=null;this.running=false;this.tankName='';this.tankAlertSent=false;this.tankConfirmedId=null;this.tankConfirmNext=-Infinity;
       globalThis.document?.removeEventListener?.('visibilitychange',this.resumeWake);globalThis.document?.removeEventListener?.('resume',this.resumeWake);globalThis.removeEventListener?.('pageshow',this.resumeWake);this.resumeWake=null;
-      this.detachHitHook();this.detachOathHook();this.detachSkillHook();this.detachStateHook();this.oathCast=null;
+      this.detachBurnHook();this.detachHitHook();this.detachOathHook();this.detachSkillHook();this.detachStateHook();this.oathCast=null;
       if(wasRunning&&!this.dry)try{
         const s=this.capture();
         if(s&&s.network===this.network&&s.game===this.game&&s.self.id===this.character&&s.inParty&&this.adapter.sendPartyAlert?.(s,STOP_MESSAGE))this.log('Чат группы: '+STOP_MESSAGE);
@@ -648,12 +670,20 @@
       const token={};this.skillToken=token;
       try{this.skillCleanup=this.adapter.observeOwnSkills(this.network,e=>{
         if(!this.running||this.skillToken!==token)return;
+        if(e.type==='aggro'){this.onAggro(e);return;}
         const q=this.pending;if(e.type==='wake'){this.queueWake();return;}
+        if(e.type==='start'&&e.skill===1398&&(!q||q.action.key!=='manaBurn'||q.action.targetId!==e.targetId||!['start','casting'].includes(q.phase))){
+          this.burnTicket={raid:null,until:this.now()+e.duration+3000};return;
+        }
         if(!q||!['start','casting'].includes(q.phase))return;
         const t=this.now();
         if(e.type==='start'){
           if(q.nativeStart||e.skill!==q.action.skillId||q.action.targetId!==null&&e.targetId!==q.action.targetId)return;
           q.nativeStart={at:t,duration:e.duration,castRef:e.castRef};
+          if(q.action.key==='manaBurn'&&this.raid?.bossId===e.targetId){
+            this.raid.lastBurn=t;this.raid.started=true;
+            this.burnTicket={raid:this.raid,until:t+e.duration+3000};
+          }
         }else if(e.type==='stop'){
           if(!q.nativeStart||q.nativeStop!==undefined||e.skill!==undefined&&e.skill!==q.action.skillId||e.castRef&&q.nativeStart.castRef&&e.castRef!==q.nativeStart.castRef)return;
           q.nativeStop=t;
@@ -663,6 +693,77 @@
         this.queueWake();
       });}catch{this.skillCleanup=null;}
       if(!this.skillCleanup)this.skillToken=null;
+    }
+    detachBurnHook(){try{this.burnCleanup?.();}catch{}this.burnCleanup=null;this.burnTicket=null;}
+    syncBurnHook(){
+      this.detachBurnHook();if(this.dry||!this.adapter.observeBurnResults)return;
+      try{this.burnCleanup=this.adapter.observeBurnResults(this.network,m=>{
+        const ticket=this.burnTicket,t=this.now(),value=m.params?.[0];
+        if(!ticket||t>ticket.until||typeof value!=='string'||!/^\d+$/.test(value))return;
+        this.burnTicket=null;
+        if(ticket.raid&&ticket.raid===this.raid){if(Number(value)===0)ticket.raid.depleted=true;if(this.journal.active)this.journal.add('mana-burn-result',{bossId:ticket.raid.bossId,amount:Number(value)});}
+        this.queueWake();
+      });}catch{}
+    }
+    onAggro(e){
+      if(!this.config.skills.celestial&&!this.config.skills.manaBurn)return;
+      const s=this.adapter.capture(this.tankName,e.targetId);
+      const tank=resolveMainTank(s?.tankRoster,this.tankName).tank;
+      if(!s||s.network!==this.network||tank?.id!==e.casterId||s.boss?.id!==e.targetId||!C.alive(s.group.find(p=>p.id===tank.id)))return;
+      if(this.raid?.bossId!==s.boss.id||this.raid.tankId!==tank.id||this.raid.npcId!==s.boss.npcId)
+        this.raid={bossId:s.boss.id,npcId:s.boss.npcId,tankId:tank.id,lastBurn:-Infinity,started:false,depleted:false};
+      const p=s.group.find(p=>p.id===tank.id);
+      if(this.config.skills.celestial&&s.skills.celestial?.ready&&p.celestial===false&&this.pending?.action.key!=='celestial'&&this.now()>=(this.raid.shieldSent??-Infinity)+10000)this.raid.shieldWanted=true;
+      this.queueWake();
+    }
+    updateAux(s,t){
+      if(this.burnTicket&&t>=this.burnTicket.until)this.burnTicket=null;
+      for(const [id,until] of this.resWait){const p=s.group.find(p=>p.id===id);if(!p||C.alive(p)||t>=until)this.resWait.delete(id);}
+      if(this.raid&&(!s.boss||s.boss.id!==this.raid.bossId||s.boss.npcId!==this.raid.npcId||resolveMainTank(s.tankRoster,this.tankName).tank?.id!==this.raid.tankId))this.raid=null;
+    }
+    actionNotice(s,msg){
+      if(this.dry||!s.inParty)return;
+      try{if(this.adapter.sendPartyAlert?.(s,msg))this.log('Чат группы: '+msg);}catch{}
+    }
+    raidNotices(s){
+      const r=this.raid;if(!r)return;
+      if(r.started&&!r.startNotified){r.startNotified=true;this.actionNotice(s,'===ЖГУ МАНУ===');}
+      if(r.depleted&&!r.zeroNotified){r.zeroNotified=true;this.actionNotice(s,'===МАНА СОЖЖЕНА===');}
+    }
+    choose(s,t){
+      const normal=C.chooseAction(s,this.active,this.config,new Set(this.blocked.keys()),new Set(this.settling.keys()),this.effects,t,this.prayerDue,this.emergencyCare);
+      if(normal&&normal.key!=='prayer')return normal;
+      if(s.self.magicBlocked||this.effects.for(s.self).some(e=>['silence','doom','fear','paralysis'].includes(e.category)))return null;
+      if(this.settling.size||s.group.some(p=>C.alive(p)&&C.pct(p.hp,p.maxHp)<this.config.finish&&(this.active.has(p.id)||this.effects.stabilize.has(p.id)||C.pct(p.hp,p.maxHp)<=this.config.start)))return normal;
+      const ready=(k,id)=>this.config.skills[k]&&s.skills[k]?.ready===true&&s.self.mp>=s.skills[k].mp&&!this.blocked.has(k+':'+(id??'*'))&&(id==null||!this.blocked.has('target:'+id));
+      const range=k=>s.skills[k]?.range??SKILLS[k].range;
+      const action=(key,targetId,affected=[])=>({key,skillId:SKILLS[key].id,type:'support',targetId,affected,reason:SKILLS[key].name});
+      const tankId=resolveMainTank(s.tankRoster,this.tankName).tank?.id;
+      const corpses=s.group.filter(p=>!p.self&&p.corpse===true&&p.hp===0&&finite(p.distance)&&!this.resWait.has(p.id)).sort((a,b)=>(b.id===tankId)-(a.id===tankId)||a.distance-b.distance);
+      const mass=corpses.filter(p=>p.distance<=750);
+      if(mass.length>=3&&ready('massResurrection',null))return action('massResurrection',null,mass.map(p=>p.id));
+      const dead=corpses.find(p=>p.distance<=range('resurrection')&&ready('resurrection',p.id));
+      if(dead)return action('resurrection',dead.id,[dead.id]);
+      const r=this.raid,tank=s.group.find(p=>p.id===r?.tankId);
+      if(r&&s.boss?.id===r.bossId&&C.alive(tank)){
+        if(r.shieldWanted&&tank.celestial===false&&ready('celestial',tank.id)&&C.inRange(tank,range('celestial')))return action('celestial',tank.id);
+        if(normal)return normal;
+        if(this.burnCleanup&&ready('manaBurn',r.bossId)&&!this.burnTicket&&finite(s.boss.distance)&&s.boss.distance<=range('manaBurn')&&(!r.depleted||t-r.lastBurn>=15000))return action('manaBurn',r.bossId);
+      }
+      return normal;
+    }
+    selectAction(s,a){if(a.key==='manaBurn')this.adapter.selectEnemy(s,a.targetId);else this.adapter.select(s,a.targetId);}
+    validTarget(s,a){
+      if(a.key==='manaBurn')return s.boss?.id===a.targetId&&finite(s.boss.distance)&&s.boss.distance<=(s.skills.manaBurn?.range??900);
+      const p=s.group.find(p=>p.id===a.targetId);
+      if(a.key==='resurrection')return p?.corpse===true&&p.hp===0&&finite(p.distance)&&p.distance<=(s.skills.resurrection?.range??400);
+      return C.inRange(p,a.key==='celestial'?(s.skills.celestial?.range??400):this.config.singleRange);
+    }
+    resNotice(q,s){
+      if(!RES.has(q.action.key)||q.resNotified)return;
+      q.resNotified=true;
+      const names=q.action.affected.map(id=>s.group.find(p=>p.id===id)?.name).filter(Boolean);
+      if(names.length)this.actionNotice(s,'===ВОСКРЕШАЮ '+names.join(', ')+'===');
     }
     detachOathHook(){
       this.oathToken=null;this.oathQueue=null;this.oathSeen=null;
@@ -775,7 +876,7 @@
       if(!r?.owned||this.dry)return;
       const t=this.now();
       this.followStop={game:this.game,network:this.network,character:this.character,id:r.id,generation:r.generation,
-        notBefore:this.pending?.phase==='start'?this.pending.until:t,until:t+FOLLOW_STOP_TIMEOUT};
+        notBefore:this.pending?.nativeStart?Math.max(t,this.pending.nativeStart.at+this.pending.nativeStart.duration):this.pending?.phase==='start'?this.pending.until:Math.max(t,this.pending?.expectedEnd??t),until:t+FOLLOW_STOP_TIMEOUT};
       if(immediate)this.drainFollowStop();
     }
     drainFollowStop(snapshot){
@@ -844,14 +945,14 @@
       for(const [key,name] of alerts){
         if(t<(this.resourceNotices.get(key)??-Infinity))continue;
         this.resourceNotices.set(key,t+60000);
-        const msg='=====НЕ ХВАТАЕТ '+name+'=====';
+        const msg='===НЕ ХВАТАЕТ '+name+'===';
         try{if(this.adapter.sendPartyAlert?.(s,msg))this.log('Чат группы: '+msg);}catch{this.log('Оповещение: чат недоступен');}
       }
     }
     fail(action,reason) {
       this.log(reason); const t=this.now();
       if(this.journal.active&&this.pending?.requestedAt!==undefined)this.journal.add('cast-result',{key:action.key,targetId:action.targetId,outcome:'unconfirmed-or-interrupted',elapsedMs:t-this.pending.requestedAt,reason});
-      if(this.pending?.phase==='target'&&action?.targetId!=null)this.blocked.set('target:'+action.targetId,t+RETRY_TIMEOUT);this.pending=null; if(action?.type!=='support')this.errors++;
+      if(this.pending?.phase==='target'&&action?.targetId!=null&&!AUX.has(action.key))this.blocked.set('target:'+action.targetId,t+RETRY_TIMEOUT);this.pending=null; if(action?.type!=='support')this.errors++;
       if (action?.type==='heal'||action?.type==='support') this.blocked.set(action.key+':'+(action.targetId??'*'),t+(action.type==='support'?5000:RETRY_TIMEOUT));
       else this.blocked.set('potion',t+RETRY_TIMEOUT);
       this.status=reason;
@@ -882,7 +983,7 @@
         const id=this.adapter.identity?.();
         if(id && id.game===this.game && id.network===this.network && id.character===this.character){
           // Same character is temporarily unavailable (e.g. loading a new zone).
-          this.pending=null;this.potionPending=null;this.settling.clear();this.loss.clear();this.emergencyCare.clear();this.hitPending=null;this.oathQueue=null;this.oathCast=null;
+          this.pending=null;this.raid=null;this.burnTicket=null;this.potionPending=null;this.settling.clear();this.loss.clear();this.emergencyCare.clear();this.hitPending=null;this.oathQueue=null;this.oathCast=null;
           if(this.followRun){this.followRun.suspended=true;this.followRun.owned=false;}
           this.clearFollowStop();this.status='Ожидаем загрузку клиента';
           return;
@@ -909,13 +1010,13 @@
         this.nextHealthCycle();
         this.refreshActive(s);
       }
-      const choose=()=>C.chooseAction(s,this.active,this.config,new Set(this.blocked.keys()),new Set(this.settling.keys()),this.effects,t,this.prayerDue,this.emergencyCare);
+      this.updateAux(s,t);const choose=()=>this.choose(s,t);
       if(this.journal.active)this.journal.snapshot(s,this,t,choose);
       if(this.dry){
         const a=choose();this.status=a?`Симуляция: ${SKILLS[a.key].name} — ${s.group.find(p=>p.id===a.targetId)?.name??a.reason}`:
           C.potionNeeded(s,this.config)?'Симуляция: зелье маны':'Симуляция: ожидание';return;
       }
-      this.startNotice(s,t);this.flushHit(s,t);this.observeFollow(s);this.resourceAlerts(s,t);this.tankNotice(s,t);
+      this.startNotice(s,t);this.flushHit(s,t);this.observeFollow(s);this.resourceAlerts(s,t);this.tankNotice(s,t);this.raidNotices(s);
       if(this.handleOathCast(s,t))return;
       const oathDue=this.oathDue(s,t);
       if(oathDue&&this.pending?.phase==='target')this.pending=null;
@@ -932,7 +1033,7 @@
         }
       }
       if(q?.phase==='target'){
-        if(!C.inRange(s.group.find(p=>p.id===q.action.targetId),this.config.singleRange)){
+        if(!this.validTarget(s,q.action)){
           this.pending=null; // Target vanished or moved during selection.
         }else if(s.target===q.action.targetId){
           this.pending=null;const a=choose();
@@ -940,17 +1041,17 @@
           // Situation changed while waiting; recompute, not a stale queued cast.
         }else if(t>=q.until)this.fail(q.action,'Цель не подтвердилась');
         else {const urgent=choose();const patient=s.group.find(p=>p.id===urgent?.targetId);
-          if(urgent&&(urgent.targetId===null||urgent.targetId!==q.action.targetId&&patient&&C.pct(patient.hp,patient.maxHp)<=40)){this.pending=null;this.log('Пересмотр цели: срочное действие');}
+          if((AUX.has(q.action.key)&&(!urgent||urgent.key!==q.action.key||urgent.targetId!==q.action.targetId))||urgent&&(urgent.targetId===null||urgent.targetId!==q.action.targetId&&patient&&C.pct(patient.hp,patient.maxHp)<=40)){this.pending=null;this.log('Пересмотр цели: срочное действие');}
           else {this.status='Выбор цели';return;}}
       } else if(q?.phase==='start'){
         if(q.nativeStart){
           this.beginNativeCast(q,s,t);
           if(this.nativeCastBusy(s,q,t))return;
           this.completeNativeCast(s,q,t);
-        } else if(s.cast>0 && s.castStart!==q.gaugeBefore){if(q.action.key==='group'){this.groupContinuing=true;this.config.groupContinuing=true;}q.phase='casting';this.cureNotice(q,s);this.log('Каст начат: '+SKILLS[q.action.key].name);q.expectedEnd=t+s.cast;q.until=t+Math.max(30000,s.cast+5000);q.baseline=this.baseline(s,q.action);this.status=`Каст: ${SKILLS[q.action.key].name}`;return;}
+        } else if(s.cast>0 && s.castStart!==q.gaugeBefore){if(q.action.key==='group'){this.groupContinuing=true;this.config.groupContinuing=true;}q.phase='casting';this.cureNotice(q,s);this.resNotice(q,s);this.log('Каст начат: '+SKILLS[q.action.key].name);q.expectedEnd=t+s.cast;q.until=t+Math.max(30000,s.cast+5000);q.baseline=this.baseline(s,q.action);this.status=`Каст: ${SKILLS[q.action.key].name}`;return;}
         else {const state=s.skills[q.action.key];
         // In a throttled tab a complete short cast may have happened between ticks.
-        if(s.cast===0 && state?.cdStart!=null && state?.cdStart!==q.cdBefore && !['cleanse','purify','vitalize','prayer'].includes(q.action.key)){this.finish(s,q,t);}
+        if(s.cast===0 && state?.cdStart!=null && state?.cdStart!==q.cdBefore && !AUX.has(q.action.key)&&!['cleanse','purify','vitalize','prayer'].includes(q.action.key)){this.finish(s,q,t);}
         else if(t>=q.until){this.fail(q.action,`Нет начала каста: ${SKILLS[q.action.key].name}`);}
         else {this.status=`Ожидаем начало: ${SKILLS[q.action.key].name}`;return;}}
       } else if(q?.phase==='casting'){
@@ -961,7 +1062,7 @@
         else if(s.cast>0){
           if(t>=q.until){this.status='Ожидаем актуальный индикатор каста';return;}
           q.baseline=this.baseline(s,q.action);this.status=`Каст: ${SKILLS[q.action.key].name}`;return;}
-        else if(['cleanse','purify','vitalize','prayer'].includes(q.action.key)&&t+150<q.expectedEnd)
+        else if((AUX.has(q.action.key)||['cleanse','purify','vitalize','prayer'].includes(q.action.key))&&t+150<q.expectedEnd)
           this.fail(q.action,'Каст прерван: '+SKILLS[q.action.key].name);
         else this.finish(s,q,t);
       }
@@ -982,7 +1083,7 @@
       if(!a){if(this.maybeFollow(s)){this.status='Follow: за основным танком';return;}
         this.status=s.self.magicBlocked||this.effects.for(s.self).some(e=>['silence','doom','fear','paralysis'].includes(e.category))?'Магия недоступна: дебаф':this.settling.size?'Уточняем результат лечения':this.active.size?'Ожидание доступного хила':'Группа здорова';return;}
       if(a.targetId!==null && s.target!==a.targetId){
-        this.pending={phase:'target',action:a,until:t+TARGET_TIMEOUT};this.log('Выбор цели: '+a.targetId);this.adapter.select(s,a.targetId);this.status='Выбор цели';return;
+        this.pending={phase:'target',action:a,until:t+TARGET_TIMEOUT};this.log('Выбор цели: '+a.targetId);this.selectAction(s,a);this.status='Выбор цели';return;
       }
       this.sendHeal(s,a,t);
     }
@@ -1017,19 +1118,20 @@
       for(const p of fresh.group)p.lossRate=this.loss.get(p.id)?.rate??p.lossRate??0;
       this.refreshActive(fresh);
       this.effects.update(fresh.group);
-      const current=C.chooseAction(fresh,this.active,this.config,new Set(this.blocked.keys()),new Set(this.settling.keys()),this.effects,t,this.prayerDue,this.emergencyCare);
+      this.updateAux(fresh,t);const current=this.choose(fresh,t);
       if(!current)return;
       if(current.key!==a.key||current.targetId!==a.targetId){
         if(this.journal.active)this.journal.add('decision-recheck',{previous:a.key,previousTarget:a.targetId,key:current.key,targetId:current.targetId});
       }
       s=fresh;a=current;
       if(a.targetId!==null&&s.target!==a.targetId){
-        this.pending={phase:'target',action:a,until:t+TARGET_TIMEOUT};this.adapter.select(s,a.targetId);this.status='Выбор цели';return;
+        this.pending={phase:'target',action:a,until:t+TARGET_TIMEOUT};this.selectAction(s,a);this.status='Выбор цели';return;
       }
       this.maintainShots(s,t);
       for(const id of a.affected){const p=s.group.find(p=>p.id===id);if(C.alive(p)&&C.pct(p.hp,p.maxHp)<this.config.finish&&(this.active.has(id)||C.pct(p.hp,p.maxHp)<=this.config.groupStart||a.key==='balance'||a.key==='bene'))this.active.add(id);}
       if(this.active.size)this.cycleHadCare=true;
       this.pending={phase:'start',action:a,requestedAt:t,until:t+(this.skillCleanup?FAST_START_TIMEOUT:START_TIMEOUT),gaugeBefore:s.castStart,cdBefore:s.skills[a.key].cdStart,baseline:this.baseline(s,a)};
+      if(a.key==='celestial'&&this.raid){this.raid.shieldWanted=false;this.raid.shieldSent=t;}
       this.adapter.cast(s,a.skillId);
       const target=s.group.find(p=>p.id===a.targetId);
       this.log(`${SKILLS[a.key].name}${target?' → '+target.name:' · '+a.reason}`);
@@ -1037,7 +1139,7 @@
       this.status=`Запрос: ${SKILLS[a.key].name}`;
     }
     beginNativeCast(q,s,t){
-      this.cureNotice(q,s);
+      this.cureNotice(q,s);this.resNotice(q,s);
       if(q.action.key==='group'){this.groupContinuing=true;this.config.groupContinuing=true;}
       q.phase='casting';q.expectedEnd=q.nativeStart.at+q.nativeStart.duration;
       if(s.cast>0){if(s.castStart!==q.gaugeBefore)q.gaugeStarted=s.castStart;q.baseline=this.baseline(s,q.action);}
@@ -1072,7 +1174,8 @@
       this.pending=null;this.errors=0;
       this.effects.complete(q.action,t);
       if(q.action.key==='prayer')this.prayerDue=t+19*60*1000;
-      for(const [id,hp] of q.baseline){
+      if(RES.has(q.action.key))for(const id of q.action.affected){const p=s.group.find(p=>p.id===id);if(p&&!C.alive(p))this.resWait.set(id,t+60000);}
+      for(const [id,hp] of (AUX.has(q.action.key)?[]:q.baseline)){
         const p=s.group.find(p=>p.id===id);if(!C.alive(p))continue;
         const estimated=q.action.key==='restore'?p.maxHp*0.3:q.action.key==='balance'||q.action.key==='bene'?p.maxHp*0.2:(s.skills[q.action.key]?.heal||500);
         const minChange=Math.max(50,Math.min(estimated*0.15,Math.abs(p.maxHp-hp)*0.45));
