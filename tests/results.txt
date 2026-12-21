@@ -152,12 +152,23 @@ PASS Poison/Bleed HP and CP loss: one shared alert; no repeat for effect presenc
 PASS DoT inference ignores Balance (own and observed party cast), max changes, teleport and unknown/gapped samples
 PASS Adapter reads current own actor HP for DoT without changing the existing healing snapshot
 PASS Native Balance cast is recognized for party or self, not unrelated players
+PASS Noblesse exact Cyrillic party command; native return preserved; self and outsider ignored
+PASS Noblesse waits for effect after completed cast, announces canonical nick exactly once, then allows fresh request after loss
+PASS Noblesse checks live distance, life, skill, cooldown, MP, ore and unknown effect
+PASS Noblesse rejects dead or already buffed, drops requests on departure and expiry
+PASS Noblesse yields to healing even when heal unavailable, and to Cleanse
+PASS Noblesse selection is re-evaluated for sudden injury and no speculative cast
+PASS Noblesse multiple unique requests, skips out-of-range head and protects in-flight request
+PASS Noblesse without effect confirmation does not announce or auto-repeat; disabled and dry run never subscribe
+PASS Noblesse interrupted or unacknowledged cast does not announce and cannot replay a stale request
+PASS Noblesse correlated native start, confirmation before completion and no false notice
 
-154 checks passed
+164 checks passed
 Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.
-PASS actual 0.1.21 payload: SHA-256 and 0.1.20 -> 0.1.21 startup update
+PASS actual 0.1.22 payload: SHA-256 and 0.1.21 -> 0.1.22 startup update
 PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures
 PASS separate settings view, main-screen collapsed diagnostics, static reference, navigation while running, saved settings and safe reload (DOM mock)
 PASS diagnostic history, selection and actual JSON download (DOM mock)
-
-NOT RUN: tests/browser.js — Chromium executable not installed; no live game test.
+PASS JavaScript syntax
+79444206c04113057347a6c21cef526bf384a86b628969588f8b07037b34d97a  Aybolit.payload.js
+NOT RUN: tests/browser.js — Chromium unavailable; integrated live game test not performed.

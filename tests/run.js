@@ -805,7 +805,7 @@ test('Startup chat once per session, on joining party, never in dry run or solo'
  const f=fake(snapshot(undefined,{inParty:false}));const messages=[];
  f.a.sendPartyAlert=(_,msg)=>{messages.push(msg);return true;};
  f.ctrl.start(false,false);f.step();assert.deepEqual(messages,[]);
- f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.21 активирован===']);
+ f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.22 активирован===']);
  f.ctrl.stop();f.ctrl.stop();assert.equal(messages.at(-1),'===Бот "Айболит" выключен===');assert.equal(messages.length,2);
  f.ctrl.start(true,false);f.step();assert.equal(messages.length,2);
  f.ctrl.stop();f.ctrl.start(false,false);f.step();assert.equal(messages.length,3);
@@ -1120,5 +1120,97 @@ test('Native Balance cast is recognized for party or self, not unrelated players
  n.combat.startServerSkill(tank,2,1335,1,.8);assert.deepEqual(native,[{type:'balance',duration:800}]);
  n.combat.startServerSkill({objectId:3},3,1335,1,.8);assert.equal(native.length,1);
  n.combat.startServerSkill(me,1,1335,1,.8);assert.equal(native[1].type,'balance');assert.equal(native[2].type,'start');clean();
+});
+// v0.1.22 — use the actual chat hook and controller with a local client fixture.
+function noblesseFixture(){
+ const f=liveFixture(),messages=[],native=[];
+ f.member.curHp=5000;
+ const row={member:f.member,arrEffects:[]};
+ const sw={exL2wChannelText(m){native.push(m);return 'native result';}};
+ const original=sw.exL2wChannelText;
+ f.n.ui={chatSwitch:sw,partyWnd:{arrMembers:[row]},getStrings:()=>({skillInfos:{'1323:1':{mpConsume:69,range:400},'1064:1':{name:'Silence',isDebuff:true}}})};
+ f.n.items.skills.set(1323,{level:1,isPassive:false});f.g.manGUI.knownSkills.set(1323,1);
+ f.adapter.sendPartyAlert=(_,msg)=>{messages.push(msg);return true;};
+ const message=(extra={})=>sw.exL2wChannelText({kind:4,channel:0,backlog:false,senderId:20,senderName:'untrusted',text:'НОБЛ',...extra});
+ const notices=()=>messages.filter(m=>m.includes('NOBLESSE'));
+ return {...f,row,sw,original,native,message,notices};
+}
+test('Noblesse exact Cyrillic party command; native return preserved; self and outsider ignored',()=>{
+ const f=noblesseFixture();f.ctrl.start(false,false);
+ for(const extra of [{text:'нобл'},{text:'NOBL'},{text:'НОБЛ '},{text:' НОБЛ'},{text:'дай НОБЛ'},{text:'НОБЛ!'},{kind:5},{channel:1},{backlog:true},{backlog:undefined},{senderId:10},{senderId:999},{senderId:'20'}])
+   assert.equal(f.message(extra),'native result');
+ assert.equal(f.ctrl.noblesseQueue.size,0);f.step();assert.deepEqual(f.requests,[]);
+ assert.equal(f.message(),'native result');f.message();assert.equal(f.ctrl.noblesseQueue.size,1);
+ f.target(0);f.step();assert.deepEqual(f.requests,[['target',20]]);f.step();assert.equal(f.requests.length,1);
+ f.target(20);f.step();assert.deepEqual(f.requests,[['target',20],['cast',1323]]);
+ assert.equal(f.native.length,15);f.ctrl.stop();assert.equal(f.sw.exL2wChannelText,f.original);
+});
+test('Noblesse waits for effect after completed cast, announces canonical nick exactly once, then allows fresh request after loss',()=>{
+ const f=noblesseFixture();f.ctrl.start(false,false);f.message();f.step();
+ f.g.manGUI.gauges.set(0,{startedAt:50,remaining:800});f.step();f.message();
+ assert.deepEqual(f.notices(),[]);f.g.manGUI.gauges.clear();f.step(800);
+ assert.deepEqual(f.notices(),[]);f.step();assert.deepEqual(f.requests,[['cast',1323]]);
+ f.row.arrEffects=[{id:1323,level:1}];f.step();f.message();f.step();
+ assert.deepEqual(f.notices(),['===Накладываю NOBLESSE BLESSING на Tank===']);assert.equal(f.requests.length,1);
+ f.row.arrEffects=[];f.message();f.step();assert.deepEqual(f.requests,[['cast',1323],['cast',1323]]);
+});
+test('Noblesse checks live distance, life, skill, cooldown, MP, ore and unknown effect',()=>{
+ const f=noblesseFixture();f.ctrl.start(false,false);f.actor.position.x=401;f.message();f.step();assert.equal(f.requests.length,0);
+ f.actor.position.x=400;f.n.items.inventory.get(1).count=4;f.step();assert.equal(f.requests.length,0);
+ f.n.items.inventory.get(1).count=5;f.me.curMp=68;f.step();assert.equal(f.requests.length,0);
+ f.me.curMp=69;f.g.manGUI.knownSkills.delete(1323);f.step();assert.equal(f.requests.length,0);
+ f.g.manGUI.knownSkills.set(1323,1);f.g.manGUI.skillCoolTimes.set('1323:1',{endsAt:10000});f.step();assert.equal(f.requests.length,0);
+ f.g.manGUI.skillCoolTimes.clear();f.row.arrEffects=null;f.step();assert.equal(f.requests.length,0);
+ f.row.arrEffects=[{}];f.step();assert.equal(f.requests.length,0);
+ f.row.arrEffects=[];f.actor.isRemoved=true;f.step();assert.equal(f.requests.length,0);
+ f.actor.isRemoved=false;f.step();assert.deepEqual(f.requests,[['cast',1323]]);
+});
+test('Noblesse rejects dead or already buffed, drops requests on departure and expiry',()=>{
+ const f=noblesseFixture();f.ctrl.start(false,false);f.member.curHp=0;f.message();assert.equal(f.ctrl.noblesseQueue.size,0);
+ f.member.curHp=5000;f.row.arrEffects=[{id:1323}];f.message();assert.equal(f.ctrl.noblesseQueue.size,0);
+ f.row.arrEffects=[];f.message();f.n.community.partyMembers.clear();f.step();assert.equal(f.ctrl.noblesseQueue.size,0);
+ f.n.community.partyMembers.set(20,f.member);f.actor.position.x=1000;f.message();f.step(60000);
+ assert.equal(f.ctrl.noblesseQueue.size,0);f.actor.position.x=100;f.step();assert.equal(f.requests.length,0);
+});
+test('Noblesse yields to healing even when heal unavailable, and to Cleanse',()=>{
+ const f=noblesseFixture();f.ctrl.start(false,false);f.message();f.member.curHp=3500;f.step();assert.deepEqual(f.requests,[['cast',1401]]);
+ const g=noblesseFixture();g.ctrl.start(false,false);g.message();g.member.curHp=3500;g.n.items.skills.delete(1401);g.step();assert.equal(g.requests.length,0);
+ const h=noblesseFixture();h.n.items.skills.set(1409,{level:1});h.g.manGUI.knownSkills.set(1409,1);
+ h.n.items.inventory.set(2,{itemId:8874,count:10});h.row.arrEffects=[{id:1064,level:1}];h.ctrl.start(false,false);h.message();h.step();assert.deepEqual(h.requests,[['cast',1409]]);
+});
+test('Noblesse selection is re-evaluated for sudden injury and no speculative cast',()=>{
+ const f=noblesseFixture();f.target(0);f.ctrl.start(false,false);f.message();f.step();f.me.curHp=3500;f.step();
+ assert.deepEqual(f.requests,[['target',20],['target',10]]);f.target(10);f.step();assert.deepEqual(f.requests,[['target',20],['target',10],['cast',1401]]);
+});
+test('Noblesse multiple unique requests, skips out-of-range head and protects in-flight request',()=>{
+ const f=noblesseFixture();const other={...f.member,objectId:30,name:'Second'};
+ f.n.community.partyMembers.set(30,other);f.n.actors.objects.set(30,{objectId:30,isRemoved:false,position:{x:200,y:0,z:0}});
+ const row={member:other,arrEffects:[]};f.n.ui.partyWnd.arrMembers.push(row);
+ f.actor.position.x=401;f.ctrl.start(false,false);f.message();f.message({senderId:30});f.message({senderId:30});
+ f.step();assert.equal(f.ctrl.noblesseQueue.size,2);assert.deepEqual(f.requests,[['target',30]]);
+ f.target(30);f.step();f.message({senderId:30});assert.deepEqual(f.requests,[['target',30],['cast',1323]]);
+ f.g.manGUI.gauges.set(0,{startedAt:100,remaining:800});f.step();row.arrEffects=[{id:1323}];f.g.manGUI.gauges.clear();f.actor.position.x=100;f.step(800);
+ assert.deepEqual(f.notices(),['===Накладываю NOBLESSE BLESSING на Second===']);assert.deepEqual(f.requests.at(-1),['target',20]);
+});
+test('Noblesse without effect confirmation does not announce or auto-repeat; disabled and dry run never subscribe',()=>{
+ const f=noblesseFixture();f.ctrl.start(false,false);f.message();f.step();
+ f.g.manGUI.gauges.set(0,{startedAt:50,remaining:800});f.step();f.g.manGUI.gauges.clear();f.step(800);f.step(10001);
+ assert.deepEqual(f.notices(),[]);assert.deepEqual(f.requests,[['cast',1323]]);assert.equal(f.ctrl.noblesseQueue.size,0);
+ f.message();assert.equal(f.ctrl.noblesseQueue.size,1);f.ctrl.setConfig({...conf,skills:{...conf.skills,noblesse:false}});
+ assert.equal(f.sw.exL2wChannelText,f.original);assert.equal(f.ctrl.noblesseQueue.size,0);f.message();f.step();assert.equal(f.requests.length,1);
+ f.ctrl.stop();f.ctrl.setConfig(conf);f.ctrl.start(true,false);f.message();f.step();assert.equal(f.requests.length,1);assert.equal(f.sw.exL2wChannelText,f.original);
+});
+test('Noblesse interrupted or unacknowledged cast does not announce and cannot replay a stale request',()=>{
+ const f=noblesseFixture();f.ctrl.start(false,false);f.message();f.step();f.step(10000);assert.equal(f.ctrl.noblesseQueue.size,0);
+ f.row.arrEffects=[{id:1323}];f.step();assert.deepEqual(f.notices(),[]);assert.deepEqual(f.requests,[['cast',1323]]);
+ const g=noblesseFixture();g.ctrl.start(false,false);g.message();g.step();g.g.manGUI.gauges.set(0,{startedAt:50,remaining:1000});g.step();
+ g.g.manGUI.gauges.clear();g.step(100);assert.equal(g.ctrl.noblesseQueue.size,0);assert.deepEqual(g.notices(),[]);
+});
+test('Noblesse correlated native start, confirmation before completion and no false notice',()=>{
+ const f=noblesseFixture();let native;
+ f.adapter.observeOwnSkills=(_,fn)=>{native=fn;return ()=>{};};
+ f.ctrl.start(false,false);f.message();f.step();native({type:'start',skill:1323,targetId:20,duration:800});
+ f.row.arrEffects=[{id:1323,level:1}];f.step(100);assert.deepEqual(f.notices(),[]);
+ f.step(700);assert.deepEqual(f.notices(),['===Накладываю NOBLESSE BLESSING на Tank===']);f.step();assert.equal(f.notices().length,1);
 });
 console.log(`\n${passed} checks passed`);
