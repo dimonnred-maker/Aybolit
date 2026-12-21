@@ -36,7 +36,7 @@ test('Item reuse based on receivedAt, old record expires',()=>{let m=new Map([[9
 test('No cast before target confirmation; single request per phase',()=>{let f=fake(snapshot([person(1,5000),person(2,3500)],{target:0}));assert(f.ctrl.start(false,false));f.step();f.step();assert.deepEqual(f.requests,[['target',2]]);f.s.target=2;f.step();f.step();assert.deepEqual(f.requests,[['target',2],['cast',1401]]);});
 test('End of gauge immediately enables another injured target without fixed delay',()=>{let f=fake(snapshot([person(1,5000),person(2,3500),person(3,5000)]));f.ctrl.start(false,false);f.step();f.s.cast=3000;f.s.castStart=100;f.step();f.s.group[2].hp=1600;f.step();assert.equal(f.requests.length,1);f.s.cast=0;f.step();assert.deepEqual(f.requests,[['cast',1401],['target',3]]);});
 test('Lagging health update does not trigger redundant cast',()=>{let f=fake(snapshot([person(1,5000),person(2,3900)]));f.ctrl.start(false,false);f.step();f.s.cast=3000;f.s.castStart=100;f.step();f.s.cast=0;f.step();assert.equal(f.requests.length,1);f.s.group[1].hp=4888;f.step();assert.equal(f.requests.length,1);assert(!f.ctrl.active.has(2));});
-test('Continues after HP update above 80 but below 95',()=>{let f=fake(snapshot([person(1,5000),person(2,3400)]));f.ctrl.start(false,false);f.step();f.s.cast=3000;f.s.castStart=100;f.step();f.s.cast=0;f.step();f.s.group[1].hp=4188;f.step();assert.deepEqual(f.requests,[['cast',1401],['cast',1401]]);});
+test('Continues after HP update above 80 but below 95',()=>{let f=fake(snapshot([person(1,5000),person(2,3400)]));f.ctrl.start(false,false);f.step();f.s.cast=3000;f.s.castStart=100;f.step();f.s.cast=0;f.step();f.s.group[1].hp=4188;f.step();assert.deepEqual(f.requests,[['cast',1401]]);f.step(199);assert.equal(f.requests.length,1);f.step(1);assert.deepEqual(f.requests,[['cast',1401],['cast',1401]]);});
 test('Potion request once, no spam before confirmation',()=>{let f=fake(snapshot([person(1,5000,5000,{mp:2000})]));f.ctrl.start(false,false);f.step();f.step();f.step();assert.deepEqual(f.requests,[['potion']]);f.s.potions=9;f.s.potionCooldown=20000;f.s.potionReceived=200;f.step();assert.equal(f.requests.length,1);});
 test('No potion during an ongoing cast; stop on death',()=>{let f=fake(snapshot([person(1,5000,5000,{mp:2000})],{cast:1000}));f.ctrl.start(false,false);f.step();assert.equal(f.requests.length,0);f.s.self.hp=0;f.step();assert(!f.ctrl.running);});
 test('Dry run never sends game actions',()=>{let f=fake(snapshot([person(1,5000,5000,{mp:2000}),person(2,3000)]));f.ctrl.start(true,false);f.step();assert.equal(f.requests.length,0);assert.match(f.ctrl.status,/Симуляция/);});
@@ -805,7 +805,7 @@ test('Startup chat once per session, on joining party, never in dry run or solo'
  const f=fake(snapshot(undefined,{inParty:false}));const messages=[];
  f.a.sendPartyAlert=(_,msg)=>{messages.push(msg);return true;};
  f.ctrl.start(false,false);f.step();assert.deepEqual(messages,[]);
- f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.26 активирован===']);
+ f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.27 активирован===']);
  f.ctrl.stop();f.ctrl.stop();assert.equal(messages.at(-1),'===Бот "Айболит" выключен===');assert.equal(messages.length,2);
  f.ctrl.start(true,false);f.step();assert.equal(messages.length,2);
  f.ctrl.stop();f.ctrl.start(false,false);f.step();assert.equal(messages.length,3);
@@ -1359,5 +1359,68 @@ test('Noblesse duplicate cache survives chat UI replacement and native exception
  const packet={kind:4,channel:0,backlog:false,senderId:20,text:'НОБЛ',time:100};
  assert.equal(replaced.exL2wChannelText(packet),'new');assert.equal(f.notices().length,1);
  replaced.exL2wChannelText({...packet,time:101});assert.equal(f.notices().length,2);
+});
+test('0.1.27 Mana Burn retries 650ms after expected cast end, late same-boss result is valid',()=>{
+ const f=auxFake(raidGroup(),{boss,target:99},{manaBurn:true});
+ f.aggro();f.step();f.begin(1398,99);f.step(800);
+ assert.equal(f.requests.length,1);f.step(649);assert.equal(f.requests.length,1);
+ f.step(1);assert.equal(f.requests.length,2);f.begin(1398,99);
+ f.result(150);assert(!f.ctrl.raid.depleted);f.result(0);assert(f.ctrl.raid.depleted);
+ f.step(800);assert.equal(f.requests.length,2);f.step(9199);assert.equal(f.requests.length,2);f.step(1);assert.equal(f.requests.length,3);
+});
+test('0.1.27 no result or malformed result never implies depleted; cross-boss quarantine',()=>{
+ const f=auxFake(raidGroup(),{boss,target:99},{manaBurn:true});
+ f.aggro();f.step();f.begin(1398,99);f.result('resisted');f.result('');f.result(-1);f.step(1450);
+ assert.equal(f.requests.length,2);assert(!f.ctrl.raid.depleted);f.begin(1398,99);
+ f.s.boss={...boss,id:100};f.aggro(2,100);f.step(800);assert.equal(f.requests.length,2);
+ f.result(0);assert(!f.ctrl.raid.depleted);f.result(0);f.step();assert.deepEqual(f.requests.at(-1),['enemy',100]);
+});
+test('0.1.27 raid messages retry on failed send independently and succeed only once',()=>{
+ const f=auxFake(raidGroup(),{boss,target:99},{manaBurn:true}),attempts=[],sent=[];
+ f.a.sendPartyAlert=(_,msg)=>{if(!/Жгу ману|Мана сожжена/.test(msg))return true;attempts.push(msg);
+  if(attempts.filter(x=>x===msg).length===1)return false;sent.push(msg);return true;};
+ f.aggro();f.step();f.begin(1398,99);f.result(0);f.step(800);assert.deepEqual(sent,[]);
+ f.step(999);assert.deepEqual(sent,[]);f.step(1);assert.deepEqual(sent,['===Жгу ману===']);
+ f.step(1000);f.step(1000);assert.deepEqual(sent,['===Жгу ману===','===Мана сожжена===']);
+});
+test('0.1.27 Silence after cooldown skips unreachable player, even if accessible patient HP is settling',()=>{
+ const s=support(snapshot([person(1,5000),person(2,3600,5000,{distance:601,effects:[effect(1064,'silence')]}),person(3,4000,5000,{effects:[effect(5081,'silence')]}),person(4,4500,5000,{effects:[effect(1064,'silence')]})]),'cleanse');
+ const f=fake(s);f.ctrl.start(false,false);s.skills.cleanse.ready=false;f.ctrl.effects.update(s.group);
+ assert.notEqual(f.ctrl.choose(s,0)?.key,'cleanse');s.skills.cleanse.ready=true;
+ f.ctrl.settling.set(3,{hp:4000,until:500,minChange:50});
+ const first=f.ctrl.choose(s,1);assert.equal(first.key,'cleanse');assert.equal(first.targetId,3);
+ f.ctrl.effects.complete(first,1);s.skills.cleanse.ready=false;assert.notEqual(f.ctrl.choose(s,4000)?.key,'cleanse');
+ s.skills.cleanse.ready=true;assert.equal(f.ctrl.choose(s,4001).targetId,4);
+ s.group[3].effects=[];f.ctrl.effects.update(s.group);assert.equal(f.ctrl.choose(s,4002).targetId,3);
+ s.group[1].distance=100;assert.equal(f.ctrl.choose(s,4003).targetId,2);
+});
+test('0.1.27 stale ordinary target selection yields to available Silence on another member',()=>{
+ const s=snapshot([person(1,5000),person(2,3500),person(3,5000)],{target:0});const f=fake(s);f.ctrl.start(false,false);f.step();assert.deepEqual(f.requests,[['target',2]]);
+ s.group[2].effects=[effect(5081,'silence')];s.skills.cleanse.ready=true;f.step();assert.deepEqual(f.requests.at(-1),['target',3]);s.target=3;f.step();assert.deepEqual(f.requests.at(-1),['cast',1409]);
+});
+test('0.1.27 Major guard never delays emergency Battle Heal after a completed Major',()=>{
+ const f=fake(snapshot([person(1,5000),person(2,3500)]));f.ctrl.start(false,false);f.step();
+ f.s.cast=800;f.s.castStart=100;f.step();f.s.cast=0;f.s.group[1].hp=1900;f.step();
+ assert.deepEqual(f.requests,[['cast',1401],['cast',1218]]);
+});
+test('0.1.27 journal stores lossless state deltas, old chunks and full quota fallback',()=>{
+ const {Journal}=require('../client.js'),st=journalStore(),j=new Journal(st);j.start(conf,1,false,false);
+ for(let i=0;i<145;i++)j.add('state',{i,group:[{id:2,hp:5000-i,optional:i%2?null:undefined}],skills:{major:{ready:true,range:600}},stable:'x'.repeat(800)});
+ j.end('off');const original=j.export(),reloaded=new Journal(st).export();assert.deepEqual(reloaded.events,original.events);
+ const chars=[...st.m].reduce((n,[k,v])=>n+k.length+v.length,0);assert(chars<JSON.stringify(original.events).length/2);
+ const limited=journalStore(3000),k=new Journal(limited);k.start(conf,1,false,false);k.add('long',{body:'x'.repeat(8000)});k.end('off');
+ assert.equal(k.export().storageErrorReason,'quota');const old=k.id;k.start(conf,1,false,false);assert.equal(k.export(old).events[1].body.length,8000);assert.equal(k.export(old).storageError,true);
+});
+test('0.1.27 reinstalls replaced system reader without losing an outstanding Mana Burn result',()=>{
+ const f=auxFake(raidGroup(),{boss,target:99},{manaBurn:true});
+ let active=true,receive,attachments=0;
+ f.a.observeBurnResults=(_,fn)=>{attachments++;receive=fn;const undo=()=>{};undo.active=()=>active;return undo;};
+ f.ctrl.syncBurnHook();f.aggro();f.step();f.begin(1398,99);active=false;f.step(1000);
+ assert.equal(attachments,2);assert(f.ctrl.burnTicket);receive({id:1867,params:[0]});assert(f.ctrl.raid.depleted);
+});
+test('0.1.27 Mana Burn notification survives target change before regular step',()=>{
+ const f=auxFake(raidGroup(),{boss,target:99},{manaBurn:true});f.aggro();f.step();f.begin(1398,99);f.result(0);
+ f.s.boss={...boss,id:100};f.aggro(2,100);assert(!f.messages.includes('===Жгу ману==='));
+ f.step(900);assert.equal(f.messages.filter(x=>x==='===Жгу ману===').length,1);assert.equal(f.messages.filter(x=>x==='===Мана сожжена===').length,1);
 });
 console.log(`\n${passed} checks passed`);

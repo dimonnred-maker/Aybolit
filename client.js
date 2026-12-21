@@ -57,7 +57,7 @@
     if (!a || !b || ![a.x,a.y,a.z,b.x,b.y,b.z].every(finite)) return null;
     return Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
   }
-  const MANA_BURN_INTERVAL=10000;
+  const MANA_BURN_INTERVAL=10000, BURN_RETRY_GRACE=650, BURN_RESULT_WINDOW=3000, MAJOR_REPEAT_GUARD=250;
   const RAID_IDS=new Set([29001,29006,29014,29019,29066,29067,29068,29020,29025,29022,29028,29045,29046,29047,29054,29095,22215,22216,22217]);
   const AUX=new Set(['celestial','manaBurn','resurrection','massResurrection','noblesse']);
   const RES=new Set(['resurrection','massResurrection']);
@@ -65,7 +65,7 @@
   const NOBLESSE_REQUEST_TTL=60000, NOBLESSE_CONFIRM_TTL=10000;
   const OATH_ID=49807, OATH_DELAY=5000, OATH_STOP_WAIT=1800;
   const ATTACK_MESSAGE='===МЕНЯ БЬЮТ===';
-  const VERSION='0.1.26';
+  const VERSION='0.1.27';
   const START_MESSAGE='===Бот "Айболит" версия '+VERSION+' активирован===';
   const STOP_MESSAGE='===Бот "Айболит" выключен===';
   const ALERT_INTERVAL=10000, ALERT_MAX_AGE=1000, FOLLOW_STOP_TIMEOUT=30000;
@@ -321,12 +321,14 @@
         this.systemObservers.set(o,shared);
       }
       shared.listeners.add(notify);
-      return ()=>{
+      const cleanup=()=>{
         shared.listeners.delete(notify);
         if(shared.listeners.size)return;
         shared.restore();
         if(this.systemObservers.get(o)===shared)this.systemObservers.delete(o);
       };
+      cleanup.active=()=>n.community===o&&o[key]===shared.wrapper&&shared.listeners.has(notify);
+      return cleanup;
     }
     observeBurnResults(n,notify){
       return this.observeSystemMessages(n,m=>{if(m?.id===1867)notify(m);});
@@ -514,10 +516,55 @@
   const POLL=50, TARGET_TIMEOUT=1800, START_TIMEOUT=2200, FAST_START_TIMEOUT=1200, POTION_TIMEOUT=1800, HP_TIMEOUT=450, EMERGENCY_HP_TIMEOUT=150, RETRY_TIMEOUT=1800, SHOT_RETRY=5000;
   // Per-tab journal, survives F5. No time-based truncation; storage errors are visible
   // and recording continues in memory. No game objects, packets, credentials or chat history.
+  // Lossless, independently decodable 64-event chunks. State snapshots share
+  // most of their fields; store only changed paths against the prior snapshot.
+  // Non-state events and old array chunks retain their original format.
+  function journalDiff(before,after,path,changes){
+    if(before===after)return;
+    if(before&&after&&typeof before==='object'&&typeof after==='object'&&Array.isArray(before)===Array.isArray(after)&&(!Array.isArray(before)||before.length===after.length)){
+      for(const k of Object.keys(before))if(!Object.hasOwn(after,k))changes.push([path.concat(k)]);
+      for(const k of Object.keys(after))journalDiff(before[k],after[k],path.concat(k),changes);
+    }else changes.push([path,after]);
+  }
+  function encodeJournalChunk(events){
+    let previous=null;
+    return JSON.stringify({v:1,events:events.map(e=>{
+      if(e.type!=='state')return e;
+      const changes=[];if(previous)journalDiff(previous,e,[],changes);
+      const delta={d:changes};const result=previous&&JSON.stringify(delta).length<JSON.stringify(e).length?delta:e;
+      previous=e;return result;
+    })});
+  }
+  function decodeJournalChunk(raw){
+    const chunk=JSON.parse(raw||'[]');if(Array.isArray(chunk))return chunk;
+    if(chunk?.v!==1||!Array.isArray(chunk.events))throw new Error('unknown journal format');
+    let previous=null;
+    return chunk.events.map(e=>{
+      if(Array.isArray(e.d)){
+        if(!previous)throw new Error('missing journal base');
+        e.d.forEach(([path])=>{if(!Array.isArray(path)||!path.length||path.some(k=>['__proto__','constructor','prototype'].includes(k)))throw new Error('invalid journal path');});
+        const next=JSON.parse(JSON.stringify(previous));
+        for(const [path,value] of e.d){
+          let parent=next;for(const k of path.slice(0,-1))parent=parent[k];
+          if(value===undefined)delete parent[path.at(-1)];else parent[path.at(-1)]=value;
+        }
+        // Clone before the next patch so no previous export event can be mutated.
+        e=next;
+      }
+      if(e.type==='state')previous=e;
+      return e;
+    });
+  }
   class Journal {
     constructor(storage){
-      this.storage=storage;this.active=false;this.data=null;this.lastSample=-Infinity;this.lastFingerprint=null;this.lastStateAt=-Infinity;this.persisted=0;this.storageError=false;
+      this.storage=storage;this.active=false;this.data=null;this.lastSample=-Infinity;this.lastFingerprint=null;this.lastStateAt=-Infinity;this.persisted=0;this.storageError=false;this.storageErrorReason=null;
       this.id=null;this.sequence=0;this.archive=new Map();this.limit=10;this.revision=0;
+    }
+    storageFailed(error){
+      this.storageError=true;
+      this.storageErrorReason=error?.name==='QuotaExceededError'||/quota/i.test(String(error?.message??''))?'quota':'unavailable';
+      if(this.data)this.data.storageErrorReason=this.storageErrorReason;
+      this.revision++;
     }
     get store(){try{return this.storage??globalThis.sessionStorage;}catch{return null;}}
     get key(){return 'aybolit-diagnostic-v2';}
@@ -542,19 +589,19 @@
     }
     remove(id){
       const st=this.store,key=this.sessionKey(id);
-      try{if(st){for(let i=st.length-1;i>=0;i--){const k=st.key(i);if(k===key||k?.startsWith(key+':'))st.removeItem(k);}}}catch{this.storageError=true;}
+      try{if(st){for(let i=st.length-1;i>=0;i--){const k=st.key(i);if(k===key||k?.startsWith(key+':'))st.removeItem(k);}}}catch(e){this.storageFailed(e);}
       this.archive.delete(id);
     }
     prune(){for(const meta of this.list().slice(this.limit))this.remove(meta.id);}
     detach(){
       if(this.active)this.end('interrupted');
       if(this.data&&this.storageError)this.archive.set(this.id,this.data);
-      this.data=null;this.id=null;this.persisted=0;this.active=false;this.storageError=false;this.revision++;
+      this.data=null;this.id=null;this.persisted=0;this.active=false;this.storageError=false;this.storageErrorReason=null;this.revision++;
     }
     clear(){
       const st=this.store;
-      this.storageError=false;
-      try{if(st){for(let i=st.length-1;i>=0;i--){const k=st.key(i);if(k===this.key||k?.startsWith(this.key+':')||k===this.legacyKey||k?.startsWith(this.legacyKey+':'))st.removeItem(k);}}}catch{this.storageError=true;}
+      this.storageError=false;this.storageErrorReason=null;
+      try{if(st){for(let i=st.length-1;i>=0;i--){const k=st.key(i);if(k===this.key||k?.startsWith(this.key+':')||k===this.legacyKey||k?.startsWith(this.legacyKey+':'))st.removeItem(k);}}}catch(e){this.storageFailed(e);}
       this.archive.clear();this.data=null;this.id=null;this.persisted=0;this.active=false;this.revision++;
     }
     start(settings,character,dry,partial){
@@ -579,10 +626,14 @@
         const entries=this.data.events,key=this.sessionKey(this.id);
         // Only rewrite the current unfinished chunk, never the entire session.
         for(let i=Math.floor(this.persisted/64)*64;i<entries.length;i+=64)
-          st.setItem(key+':'+Math.floor(i/64),JSON.stringify(entries.slice(i,i+64)));
+          st.setItem(key+':'+Math.floor(i/64),encodeJournalChunk(entries.slice(i,i+64)));
         st.setItem(key,JSON.stringify(this.meta(this.data)));
         this.persisted=entries.length;
-      }catch{this.storageError=true;}
+      }catch(e){
+        this.storageFailed(e);
+        // Keep the last fully committed count, never claim the unpersisted tail survived F5.
+        try{const meta=this.readMeta(this.id);if(meta)this.store.setItem(this.sessionKey(this.id),JSON.stringify({...meta,storageError:true,storageErrorReason:this.storageErrorReason}));}catch{}
+      }
     }
     end(reason){
       if(!this.active)return;
@@ -602,7 +653,8 @@
         noblesse:c.noblesseDiagnostic(s,t,decision),nativeObserver:!!c.skillCleanup,stateObserver:!!c.stateCleanup,nativeCast:!!c.pending?.nativeStart,visibility:globalThis.document?.visibilityState??null,tickGap:c.tickGap??null,
         decision:decision?{key:decision.key,targetId:decision.targetId,reason:decision.reason,affected:decision.affected}:null,
         follow:f?{leaderId:f.leaderId,distance:f.distance,available:f.leaderAvailable,following:f.followingLeader,otherActor:!!f.desiredActor&&!f.followingLeader,moving:f.locomotion,teleporting:f.teleporting,suspended:!!c.followRun?.suspended}:null,
-        raid:c.raid?{boss:s.boss,shieldWanted:!!c.raid.shieldWanted,depleted:c.raid.depleted,lastBurn:finite(c.raid.lastBurn)?c.raid.lastBurn:null,waitingResult:!!c.burnTicket,burnBlockers:c.burnBlockers(s,t,decision)}:null,resurrectionWait:[...c.resWait],mainTank:resolveMainTank(s.tankRoster,c.tankName),oath:s.oath,oathPhase:c.oathCast?.phase??c.oathQueue?.phase??null,status:c.status
+        silence:c.silenceDiagnostic(s,t,decision),majorGuardMs:Math.max(0,c.majorReadyAt-t),
+        raid:c.raid?{boss:s.boss,shieldWanted:!!c.raid.shieldWanted,depleted:c.raid.depleted,lastBurn:finite(c.raid.lastBurn)?c.raid.lastBurn:null,waitingResult:c.burnWaiting(t),burnBlockers:c.burnBlockers(s,t,decision)}:null,resurrectionWait:[...c.resWait],mainTank:resolveMainTank(s.tankRoster,c.tankName),oath:s.oath,oathPhase:c.oathCast?.phase??c.oathQueue?.phase??null,status:c.status
       };
       const fingerprint=JSON.stringify({...state,tickGap:undefined});
       if(fingerprint!==this.lastFingerprint||t-this.lastStateAt>=15000){this.lastFingerprint=fingerprint;this.lastStateAt=t;this.add('state',{t,...state});}
@@ -616,8 +668,8 @@
       try{
         const st=this.store,meta=this.readMeta(id);if(!meta)return null;
         const key=this.sessionKey(id),events=[];
-        for(let i=0;i<Math.ceil(meta.count/64);i++)events.push(...JSON.parse(st.getItem(key+':'+i)||'[]'));
-        return {...meta,events:events.slice(0,meta.count),recording:false,interrupted:!meta.endedAt,storageError:events.length<meta.count};
+        for(let i=0;i<Math.ceil(meta.count/64);i++)events.push(...decodeJournalChunk(st.getItem(key+':'+i)));
+        return {...meta,events:events.slice(0,meta.count),recording:false,interrupted:!meta.endedAt,storageError:!!meta.storageError||events.length<meta.count};
       }catch{return null;}
     }
   }
@@ -634,7 +686,7 @@
       this.tankName='';this.tankAlertSent=false;this.tankAlertNext=-Infinity;this.tankConfirmedId=null;this.tankConfirmNext=-Infinity;
       this.startNoticeSent=false;this.startNoticeNext=-Infinity;this.potionPending=null;
       this.noblesseQueue=new Map();this.noblesseCleanup=null;this.noblesseToken=null;
-      this.raid=null;this.burnTicket=null;this.burnCleanup=null;this.resWait=new Map();this.resourceNotices=new Map();this.journal=new Journal();this.pending=null;this.last=null;this.shotRequests=new Map();this.shotNotice='';this.logs=[];this.status='Остановлен';this.timer=null;this.errors=0;
+      this.raid=null;this.raidNoticesPending=[];this.burnTicket=null;this.burnCleanup=null;this.burnHookNext=-Infinity;this.majorReadyAt=-Infinity;this.resWait=new Map();this.resourceNotices=new Map();this.journal=new Journal();this.pending=null;this.last=null;this.shotRequests=new Map();this.shotNotice='';this.logs=[];this.status='Остановлен';this.timer=null;this.errors=0;
     }
     log(line) { if(this.journal.active)this.journal.add('event',{line}); }
     setConfig(settings) {
@@ -732,7 +784,7 @@
       this.effects=new C.Effects();this.prayerDue=0;this.running=true;this.dry=dry;this.game=s.game;this.network=s.network;this.character=s.self.id;this.active=new Set();this.emergencyCare.clear();this.loss.clear();this.blocked.clear();this.settling.clear();this.pending=null;this.errors=0;this.last=s;this.logs=[];this.shotRequests.clear();this.shotNotice='';
       this.tankAlertSent=false;this.tankAlertNext=-Infinity;this.tankConfirmedId=null;this.tankConfirmNext=-Infinity;
       this.startNoticeSent=false;this.startNoticeNext=-Infinity;this.potionPending=null;
-      this.raid=null;this.burnTicket=null;this.balanceUntil=-Infinity;this.resWait.clear();this.resourceNotices.clear();this.journal.detach();
+      this.raid=null;this.raidNoticesPending=[];this.burnTicket=null;this.majorReadyAt=-Infinity;this.balanceUntil=-Infinity;this.resWait.clear();this.resourceNotices.clear();this.journal.detach();
       if(this.settings.diagnosticLog)this.journal.start(this.settings,this.character,dry,false);
       this.log(dry?'Симуляция: команды не отправляются':'Лечение включено');
       this.status=dry?'Симуляция':'Активен';
@@ -822,21 +874,37 @@
         // A delayed but real cast invalidates the earlier lack-of-start backoff.
         if(!matched)this.blocked.delete('manaBurn:'+e.targetId);
       }
-      // Message 1867 contains no target ID. If two native casts are still
-      // awaiting a result, neither result can safely prove that a boss is empty.
-      const prior=this.burnTicket;
-      const ambiguous=!!prior&&t<=prior.until;
-      this.burnTicket={raid:ambiguous?null:r,until:Math.max(t+e.duration+3000,prior?.until??0),ambiguous};
+      // Same-boss results can arrive late; retry without waiting the entire
+      // correlation window. Different-boss overlaps are never evidence of zero.
+      const prior=this.burnTicket&&t<=this.burnTicket.until?this.burnTicket:null;
+      const ambiguous=!!prior&&(prior.ambiguous||prior.targetId!==e.targetId||prior.raid!==r);
+      this.burnTicket={raid:ambiguous?null:r,targetId:e.targetId,
+        retryAt:t+e.duration+BURN_RETRY_GRACE,
+        until:Math.max(t+e.duration+BURN_RESULT_WINDOW,prior?.until??0),
+        outstanding:(prior?.outstanding??0)+1,ambiguous,timedOut:false};
       if(this.journal.active)this.journal.add('mana-burn-start',{targetId:e.targetId,tracked:!!r,matched,ambiguous});
     }
+    burnWaiting(t){
+      const q=this.burnTicket;
+      return !!q&&t<q.until&&(q.ambiguous||q.raid!==this.raid||!q.raid||t<q.retryAt);
+    }
     detachBurnHook(){try{this.burnCleanup?.();}catch{}this.burnCleanup=null;this.burnTicket=null;}
-    syncBurnHook(){
-      this.detachBurnHook();if(this.dry||!this.adapter.observeBurnResults)return;
+    syncBurnHook(preserve=false){
+      const ticket=preserve?this.burnTicket:null;
+      this.detachBurnHook();this.burnTicket=ticket;this.burnHookNext=this.now()+1000;
+      if(this.dry||!this.adapter.observeBurnResults)return;
       try{this.burnCleanup=this.adapter.observeBurnResults(this.network,m=>{
         const ticket=this.burnTicket,t=this.now(),value=m.params?.[0];
-        if(!ticket||ticket.ambiguous||t>ticket.until||typeof value!=='string'||!/^\d+$/.test(value))return;
-        this.burnTicket=null;
-        if(ticket.raid&&ticket.raid===this.raid){if(Number(value)===0)ticket.raid.depleted=true;if(this.journal.active)this.journal.add('mana-burn-result',{bossId:ticket.raid.bossId,amount:Number(value)});}
+        const amount=typeof value==='number'||typeof value==='string'&&/^\d+$/.test(value)?Number(value):NaN;
+        const reason=!ticket?'no-cast':ticket.ambiguous?'ambiguous':t>ticket.until?'expired':!Number.isSafeInteger(amount)||amount<0?'invalid-amount':!ticket.raid||ticket.raid!==this.raid?'different-target':null;
+        if(reason){
+          if(this.journal.active)this.journal.add('mana-burn-result-ignored',{reason,targetId:ticket?.targetId??null});
+          if(reason==='different-target'&&--ticket.outstanding<=0)this.burnTicket=null;
+          return;
+        }
+        if(--ticket.outstanding<=0)this.burnTicket=null;
+        if(amount===0)ticket.raid.depleted=true;
+        if(this.journal.active)this.journal.add('mana-burn-result',{bossId:ticket.raid.bossId,amount,late:t>=ticket.retryAt});
         this.queueWake();
       });}catch{}
     }
@@ -847,8 +915,10 @@
       const accepted=!!s&&s.network===this.network&&tank?.id===e.casterId&&s.boss?.id===e.targetId&&C.alive(s.group.find(p=>p.id===tank.id));
       if(this.journal.active)this.journal.add('raid-aggro',{casterId:e.casterId,targetId:e.targetId,tankId:tank?.id??null,boss:s?.boss??null,accepted:!!accepted});
       if(!accepted)return;
-      if(this.raid?.bossId!==s.boss.id||this.raid.tankId!==tank.id||this.raid.npcId!==s.boss.npcId)
+      if(this.raid?.bossId!==s.boss.id||this.raid.tankId!==tank.id||this.raid.npcId!==s.boss.npcId){
+        this.retainRaidNotices();
         this.raid={bossId:s.boss.id,npcId:s.boss.npcId,tankId:tank.id,lastBurn:-Infinity,started:false,depleted:false};
+      }
       const p=s.group.find(p=>p.id===tank.id);
       if(this.config.skills.celestial&&s.skills.celestial?.ready&&p.celestial===false&&this.pending?.action.key!=='celestial'&&this.now()>=(this.raid.shieldSent??-Infinity)+10000)this.raid.shieldWanted=true;
       this.queueWake();
@@ -929,16 +999,43 @@
     }
     updateAux(s,t){
       this.updateNoblesse(s,t);
-      if(this.burnTicket&&t>=this.burnTicket.until){
-        if(this.journal.active)this.journal.add('mana-burn-result-timeout',{bossId:this.burnTicket.raid?.bossId??null});
-        this.burnTicket=null;
+      if(this.running&&!this.dry&&this.config.skills.manaBurn&&t>=this.burnHookNext&&(!this.burnCleanup||this.burnCleanup.active?.()===false)){
+        this.syncBurnHook(true);
+        if(this.journal.active)this.journal.add('mana-burn-hook-refresh',{available:!!this.burnCleanup});
+      }
+      if(this.burnTicket){
+        const q=this.burnTicket;
+        if(t>=q.retryAt&&!q.timedOut){
+          q.timedOut=true;
+          if(this.journal.active)this.journal.add('mana-burn-result-timeout',{bossId:q.raid?.bossId??null,outstanding:q.outstanding});
+        }
+        if(t>=q.until)this.burnTicket=null;
       }
       for(const [id,until] of this.resWait){const p=s.group.find(p=>p.id===id);if(!p||C.alive(p)||t>=until)this.resWait.delete(id);}
-      if(this.raid&&(!s.boss||s.boss.id!==this.raid.bossId||s.boss.npcId!==this.raid.npcId||resolveMainTank(s.tankRoster,this.tankName).tank?.id!==this.raid.tankId))this.raid=null;
+      if(this.raid&&(!s.boss||s.boss.id!==this.raid.bossId||s.boss.npcId!==this.raid.npcId||resolveMainTank(s.tankRoster,this.tankName).tank?.id!==this.raid.tankId)){this.retainRaidNotices();this.raid=null;}
     }
     actionNotice(s,msg){
-      if(this.dry||!s.inParty)return;
-      try{if(this.adapter.sendPartyAlert?.(s,msg))this.log('Чат группы: '+msg);}catch{}
+      if(this.dry||!s.inParty)return false;
+      try{if(this.adapter.sendPartyAlert?.(s,msg)){this.log('Чат группы: '+msg);return true;}}catch{}
+      return false;
+    }
+    silenceDiagnostic(s,t,decision){
+      return s.group.flatMap(p=>{
+        const effects=this.effects.for(p).filter(e=>e.category==='silence');
+        if(!effects.length)return [];
+        const k=s.skills.cleanse,blockers=[];
+        if(!this.config.skills.cleanse||!k?.level)blockers.push('disabled-or-unknown');
+        if(!k?.ready)blockers.push('cooldown');
+        if(s.self.mp<(k?.mp??0))blockers.push('mp');
+        if(s.holyWater<1)blockers.push('holy-water');
+        if(!C.inRange(p,Math.min(this.config.singleRange,k?.range??Infinity)))blockers.push('distance-or-life');
+        if(p.self||s.self.magicBlocked||this.effects.for(s.self).some(e=>['silence','doom','fear','paralysis'].includes(e.category)))blockers.push('magic-blocked');
+        if(C.pct(p.hp,p.maxHp)<30||this.effects.stabilize.has(p.id))blockers.push('stabilizing');
+        if(this.blocked.has('cleanse:*')||this.blocked.has('cleanse:'+p.id)||this.blocked.has('target:'+p.id)||effects.every(e=>t<e.until))blockers.push('backoff');
+        if(decision&&(decision.key!=='cleanse'||decision.targetId!==p.id))blockers.push('priority:'+decision.key);
+        if(s.cast>0||this.pending)blockers.push('busy');
+        return [{id:p.id,attempts:effects.map(e=>e.cleanse),blockers}];
+      });
     }
     burnBlockers(s,t,decision){
       const r=this.raid,k=s.skills.manaBurn,why=[];
@@ -949,7 +1046,7 @@
       if(s.self.mp<(k?.mp??0))why.push('mp');
       if(!finite(s.boss?.distance)||s.boss.distance>(k?.range??SKILLS.manaBurn.range))why.push('range');
       if(this.blocked.has('manaBurn:'+r.bossId)||this.blocked.has('target:'+r.bossId))why.push('backoff');
-      if(this.burnTicket)why.push('waiting-result');
+      if(this.burnWaiting(t))why.push('waiting-result');
       if(r.depleted&&t-r.lastBurn<MANA_BURN_INTERVAL)why.push('maintenance-interval');
       if(decision&&decision.key!=='manaBurn')why.push('priority:'+decision.key);
       if(this.active.size||this.settling.size)why.push('healing-cycle');
@@ -957,10 +1054,26 @@
       if(s.self.magicBlocked||this.effects.for(s.self).some(e=>['silence','doom','fear','paralysis'].includes(e.category)))why.push('magic-blocked');
       return why;
     }
+    retainRaidNotices(){
+      const r=this.raid;
+      if(r&&(r.started&&!r.startNotified||r.depleted&&!r.zeroNotified)){
+        this.raidNoticesPending.push({raid:r,until:this.now()+10000});
+        this.raidNoticesPending=this.raidNoticesPending.slice(-8);
+      }
+    }
     raidNotices(s){
-      const r=this.raid;if(!r)return;
-      if(r.started&&!r.startNotified){r.startNotified=true;this.actionNotice(s,'===Жгу ману===');}
-      if(r.depleted&&!r.zeroNotified){r.zeroNotified=true;this.actionNotice(s,'===Мана сожжена===');}
+      const t=this.now();
+      const send=r=>{
+        if(r.started&&!r.startNotified&&t>=(r.startNoticeNext??-Infinity)){
+          r.startNoticeNext=t+1000;r.startNotified=this.actionNotice(s,'===Жгу ману===');
+        }
+        if(r.depleted&&r.startNotified&&!r.zeroNotified&&t>=(r.zeroNoticeNext??-Infinity)){
+          r.zeroNoticeNext=t+1000;r.zeroNotified=this.actionNotice(s,'===Мана сожжена===');
+        }
+        return (!r.started||r.startNotified)&&(!r.depleted||r.zeroNotified);
+      };
+      this.raidNoticesPending=this.raidNoticesPending.filter(q=>t<q.until&&!send(q.raid));
+      if(this.raid)send(this.raid);
     }
     choose(s,t){
       const normal=C.chooseAction(s,this.active,this.config,new Set(this.blocked.keys()),new Set(this.settling.keys()),this.effects,t,this.prayerDue,this.emergencyCare);
@@ -989,7 +1102,7 @@
         }
       }
       if(r&&s.boss?.id===r.bossId&&C.alive(tank)){
-        if(this.burnCleanup&&ready('manaBurn',r.bossId)&&!this.burnTicket&&finite(s.boss.distance)&&s.boss.distance<=range('manaBurn')&&(!r.depleted||t-r.lastBurn>=MANA_BURN_INTERVAL))return action('manaBurn',r.bossId);
+        if(this.burnCleanup&&ready('manaBurn',r.bossId)&&!this.burnWaiting(t)&&finite(s.boss.distance)&&s.boss.distance<=range('manaBurn')&&(!r.depleted||t-r.lastBurn>=MANA_BURN_INTERVAL))return action('manaBurn',r.bossId);
       }
       return normal;
     }
@@ -999,7 +1112,7 @@
       const p=s.group.find(p=>p.id===a.targetId);
       if(a.key==='noblesse')return this.noblesseQueue.get(a.targetId)?.phase==='queued'&&this.noblesseTarget(s,p);
       if(a.key==='resurrection')return p?.corpse===true&&p.hp===0&&finite(p.distance)&&p.distance<=(s.skills.resurrection?.range??400);
-      return C.inRange(p,a.key==='celestial'?(s.skills.celestial?.range??400):this.config.singleRange);
+      return C.inRange(p,a.key==='celestial'?(s.skills.celestial?.range??400):['cleanse','purify','vitalize'].includes(a.key)?Math.min(this.config.singleRange,s.skills[a.key]?.range??Infinity):this.config.singleRange);
     }
     resNotice(q,s){
       if(!RES.has(q.action.key)||q.resNotified)return;
@@ -1248,7 +1361,7 @@
         const id=this.adapter.identity?.();
         if(id && id.game===this.game && id.network===this.network && id.character===this.character){
           // Same character is temporarily unavailable (e.g. loading a new zone).
-          this.pending=null;for(const id of this.noblesseQueue.keys())this.noblesseRemove(id,'zone-loading');this.raid=null;this.burnTicket=null;this.potionPending=null;this.settling.clear();this.loss.clear();this.emergencyCare.clear();this.hitPending=null;this.dotSample=null;this.oathQueue=null;this.oathCast=null;
+          this.pending=null;for(const id of this.noblesseQueue.keys())this.noblesseRemove(id,'zone-loading');this.raid=null;this.raidNoticesPending=[];this.burnTicket=null;this.majorReadyAt=-Infinity;this.potionPending=null;this.settling.clear();this.loss.clear();this.emergencyCare.clear();this.hitPending=null;this.dotSample=null;this.oathQueue=null;this.oathCast=null;
           if(this.followRun){this.followRun.suspended=true;this.followRun.owned=false;}
           this.clearFollowStop();this.status='Ожидаем загрузку клиента';
           return;
@@ -1307,7 +1420,7 @@
           // Situation changed while waiting; recompute, not a stale queued cast.
         }else if(t>=q.until)this.fail(q.action,'Цель не подтвердилась');
         else {const urgent=choose();const patient=s.group.find(p=>p.id===urgent?.targetId);
-          if((AUX.has(q.action.key)&&(!urgent||urgent.key!==q.action.key||urgent.targetId!==q.action.targetId))||urgent&&(urgent.targetId===null||urgent.targetId!==q.action.targetId&&patient&&C.pct(patient.hp,patient.maxHp)<=40)){this.pending=null;this.log('Пересмотр цели: срочное действие');}
+          if((AUX.has(q.action.key)&&(!urgent||urgent.key!==q.action.key||urgent.targetId!==q.action.targetId))||urgent&&(urgent.key==='cleanse'&&urgent.debuff==='silence'&&urgent.targetId!==q.action.targetId&&!(q.action.key==='cleanse'&&q.action.debuff==='silence'&&this.effects.for(s.group.find(p=>p.id===q.action.targetId)??{}).some(e=>e.category==='silence'))||urgent.targetId===null||urgent.targetId!==q.action.targetId&&patient&&C.pct(patient.hp,patient.maxHp)<=40)){this.pending=null;this.log('Пересмотр цели: срочное действие');}
           else {this.status='Выбор цели';return;}}
       } else if(q?.phase==='start'){
         if(q.nativeStart){
@@ -1393,6 +1506,7 @@
       if(a.targetId!==null&&s.target!==a.targetId){
         this.pending={phase:'target',action:a,until:t+TARGET_TIMEOUT};this.selectAction(s,a);this.status='Выбор цели';return;
       }
+      if(a.key==='major'&&t<this.majorReadyAt){this.status='Major Heal: ожидание готовности';return;}
       this.maintainShots(s,t);
       for(const id of a.affected){const p=s.group.find(p=>p.id===id);if(C.alive(p)&&C.pct(p.hp,p.maxHp)<this.config.finish&&(this.active.has(id)||C.pct(p.hp,p.maxHp)<=this.config.groupStart||a.key==='balance'||a.key==='bene'))this.active.add(id);}
       if(this.active.size)this.cycleHadCare=true;
@@ -1439,6 +1553,7 @@
     finish(s,q,t){
       if(q.action.key==='group'){this.groupContinuing=true;this.config.groupContinuing=true;}
       this.pending=null;this.errors=0;
+      if(q.action.key==='major')this.majorReadyAt=t+MAJOR_REPEAT_GUARD;
       this.effects.complete(q.action,t);
       if(q.action.key==='noblesse'){
         const request=this.noblesseQueue.get(q.action.targetId);

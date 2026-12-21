@@ -232,7 +232,8 @@
   function chooseAction(s,active,c,blocked,settling,effects,t,prayerDue,emergencyCare=updateEmergency(s?.group??[],new Set(),c,active)){
     if(!alive(s?.self))return null;
     if(s.self.magicBlocked||effects.for(s.self).some(e=>direct(e.category)||e.category==='paralysis'))return null;
-    const ranked=s.group.filter(p=>inRange(p,c.singleRange)&&!settling.has(p.id)).sort((a,b)=>pct(a.hp,a.maxHp)-pct(b.hp,b.maxHp));
+    const cureRanked=s.group.filter(p=>inRange(p,c.singleRange)).sort((a,b)=>pct(a.hp,a.maxHp)-pct(b.hp,b.maxHp));
+    const ranked=cureRanked.filter(p=>!settling.has(p.id));
     const ready=(k,p)=>c.skills[k]&&s.skills[k]?.ready===true&&s.self.mp>=s.skills[k].mp&&s.ore>=SKILLS[k].ore&&(SKILLS[k].water||0)<=(s.holyWater??0)&&!blocked.has(k+':*')&&(!p||(!blocked.has(k+':'+p.id)&&!blocked.has('target:'+p.id)));
     const care=new Set(active);
     for(const id of effects.stabilize)care.add(id);
@@ -245,10 +246,14 @@
     const eligible=(e,k)=>t>=e.until&&(k==='cleanse'?(e.cleanse===0||e.category==='silence')&&(direct(e.category)||e.tries>=2):!direct(e.category)&&e.tries<2&&(k!=='vitalize'||['poison','bleed'].includes(e.category)));
     const action=(k,p,reason,heal=false)=>({type:heal?'heal':'support',key:k,skillId:SKILLS[k].id,targetId:p?.id??null,reason,affected:heal?[p.id]:[],effectRefs:p?effects.for(p).filter(e=>eligible(e,k)).map(e=>({key:e.key,generation:e.generation})):[]});
     const cure=(cats,keys)=>{
-      for(const p of ranked){
+      // A failed/ineffective Cleanse must not keep another silenced member
+      // waiting through every subsequent cooldown. Equal attempts retain HP priority.
+      const attempts=p=>Math.min(Infinity,...effects.for(p).filter(e=>e.category==='silence'&&eligible(e,'cleanse')).map(e=>e.cleanse));
+      const candidates=cats.includes('silence')?[...cureRanked].sort((a,b)=>{const x=attempts(a),y=attempts(b);return x===y?0:x<y?-1:1;}):ranked;
+      for(const p of candidates){
         if(critical(p))continue;
         const es=effects.for(p).filter(e=>cats.includes(e.category));
-        for(const k of keys)if(ready(k,p)&&es.some(e=>eligible(e,k))&&(k!=='vitalize'||p.maxHp-p.hp>=Math.max(1,(s.skills[k].heal||780)*0.5))){const e=es.find(e=>eligible(e,k));return {...action(k,p,'Снятие '+e.category,k==='vitalize'),debuff:e.category};}
+        for(const k of keys)if(inRange(p,Math.min(c.singleRange,s.skills[k]?.range??Infinity))&&ready(k,p)&&es.some(e=>eligible(e,k))&&(k!=='vitalize'||p.maxHp-p.hp>=Math.max(1,(s.skills[k].heal||780)*0.5))){const e=es.find(e=>eligible(e,k));return {...action(k,p,'Снятие '+e.category,k==='vitalize'),debuff:e.category};}
       }
       return null;
     };

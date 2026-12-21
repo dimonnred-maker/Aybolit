@@ -1,12 +1,198 @@
+PASS No healing above 80% prior to activation
+PASS Start at or below 80%, keep healing through 89%, stop at 95%
+PASS Single urgent patient gets quick heal
+PASS Heals self if most injured
+PASS Major group on two wounded patients
+PASS Mass healing includes bishop and ignores out-of-range members
+PASS Restore advantageous for large HP tank
+PASS Restore not preferred if cooling down
+PASS Restore not chosen if projected damage dangerous
+PASS Weighted Balance Life only when safe
+PASS Benediction in group emergency at low MP, not at exactly 25%
+PASS No ore does not activate routine Battle Heal; emergency can still use it
+PASS Never heal corpses or unknown coordinates
+PASS Single-target range limit 600
+PASS Potion at 60% inclusive, not during reuse or if empty
+PASS Item reuse based on receivedAt, old record expires
+PASS No cast before target confirmation; single request per phase
+PASS End of gauge immediately enables another injured target without fixed delay
+PASS Lagging health update does not trigger redundant cast
+PASS Continues after HP update above 80 but below 95
+PASS Potion request once, no spam before confirmation
+PASS No potion during an ongoing cast; stop on death
+PASS Dry run never sends game actions
+PASS Stop prevents subsequent requests
+PASS Client change stops automation safely
+PASS Client adapter reads live maps, real IDs, cooldown and item data
+PASS Blessed Spiritshot grade selection: NG D C B A S; ignore other stock
+PASS Auto-shot state matches exact native item ID; no shortcut needed
+PASS No shots, insufficient stock, unsupported grade and missing client API are safe
+PASS Auto-shot request on healthy startup; no spam, confirmed state and re-enable
+PASS Unconfirmed auto-shot retries only after 5 seconds
+PASS Auto-shot request precedes urgent heal without fixed wait
+PASS Empty shots never block healing; dry run never requests auto-shot
+PASS Current cast defers enabling auto-shot, then new weapon grade selects new ID
+PASS Major at exactly 80%, battle at exactly 40%, major just above 40%
+PASS Group at exactly 80% for two, not one, mass beats noncritical singles
+PASS Live distance changes each capture, never uses stale party coordinates
+PASS Unknown, removed, wrong-ID and invalid actors cannot be spatial targets
+PASS Member alone teleports and returns; no cast until live actor reappears
+PASS Bishop teleports alone, same session temporarily unloads, resumes after return
+PASS Both teleport to same city: matching stale party coordinates never authorize a cast
+PASS Both teleport to different cities, no phantom heal; self still eligible
+PASS Pending target disappears before confirmation; return resumes without failure
+PASS Recheck rejects target that moves between decision and sending a heal
+PASS Recheck rejects group heal when a patient disappears between decision and send
+PASS Unknown party member blocks unsafe Balance Life prediction
+PASS Changed character or network cannot auto-resume after loading
+PASS 0.1.18 default ranges and inclusive endpoint sampling
+PASS Invalid and reversed ranges normalize and preserve threshold ordering
+PASS Equal endpoints yield exactly fixed thresholds
+PASS Health threshold stays stable from idle through selection/cast/settling until all patients heal
+PASS Mana threshold changes only on confirmed potion, not failed request or other heal cycle
+PASS Independent mass threshold starts group heal only at chosen threshold; ongoing group may finish
+PASS Emergency lower/upper thresholds and actual 100 percent finish
+PASS Non-range setting edit does not resample active thresholds
+PASS Group start at its exact threshold activates both patients even above individual start
+PASS All 436 original dictionary rows, 124 whitelist IDs including live Curse Fear and dinosaur Silence, every exclusion
+PASS Silence priority over ordinary heal; equal priority lowest HP; critical heal precedes cure
+PASS Stabilize <30 through 50, then cure before Battle Heal, then finish; repeat if HP falls again
+PASS Two combined Purify/Vitalize attempts then one Cleanse; timers, renewal, independent targets
+PASS Direct Cleanse once, no retry after failure; unknown effect state is not removal
+PASS No Vitalize for paralysis, continue ordinary healing if no cure, respect water MP range and dead targets
+PASS Own blocking debuff prevents all spells, including Prayer; own poison can be purified
+PASS Prayer immediate on enable, only after completed gauge, repeat at 19 minutes regardless of existing buff
+PASS Interrupted Prayer never schedules 19 minute delay; no cooldown-only success
+PASS Cure uses same target confirmation and gauge; no second action until cast ends; late removal accepted
+PASS Vitalize as useful HP heal remains available after removal attempts exhausted
+PASS Restore Life 30–40 inclusive selection and prior custom settings preserved
+PASS 0.1.8 optional features are off by default and persisted strictly as booleans
+PASS Follow resumes after manual movement and healing, stops at 300, restarts above 350
+PASS Follow defers to Prayer, healing and healing cast; native movement is not stopped during spells
+PASS Follow off, dry run, outside party, self leader, invisible leader and teleport loading have no start commands
+PASS Selected tank change stops old Follow and starts the next selected tank
+PASS Teleport generation invalidates Follow ownership; no automatic recovery or movement after teleport
+PASS Follow disable while a spell is casting stops only after gauge clears, exactly once
+PASS Stopping Aybolit mid-cast queues one cancellation; no commands until safe cast boundary
+PASS Deferred cancellation does not move a new character, new zone or dead bishop
+PASS Existing native follow is adopted without redundant clicks and stopped on explicit disable
+PASS Physical hit alert immediate, rate-limited to 10 seconds, no timer-only repeat, fresh attack after quiet
+PASS Alert while casting; no alert for other target, solo, stale hit, death or dry run
+PASS Attack hook toggles cleanly, chat exception never stops healing, stale callback invalidated
+PASS Real adapter: exact native Follow pair and 30-unit cancellation, valid identity and live actors
+PASS Real hit hook: original this/result/error preserved, misses, zero, solo and other victims ignored, prototype restored
+PASS Oath opt-in defaults off, strictly boolean and preserves settings
+PASS Oath triggers once at 5000ms, duplicate start does not restart timer or request again
+PASS Oath early STOP cancels, new distinct start can trigger
+PASS Oath waits for current heal and does not issue another heal at due time
+PASS Oath cancels Follow once, waits for actual stop and blocks all new casts until finish
+PASS Oath skip if Follow stop not confirmed; no repeat or unsafe cast
+PASS Oath skip for cooldown, unknown skill, combat, mana, movement; no delayed retry
+PASS Oath ignores dry, off, nonleader, other skill, changed party and teleport generation
+PASS Oath toggle off cancels pending, but never interrupts own already started cast
+PASS Real Oath observer only accepts party members and exact skill, preserves original semantics
+PASS Major Group Heal beats ordinary Battle Heal for multiple hurt members
+PASS Silence known ID survives dictionary omission; cure before noncritical battle
+PASS Resource alerts independent, party only, repeat no faster than 60 seconds
+PASS Diagnostic journal opt-in, complete session, chunks, reload, immutable snapshots, no recording after stop
+PASS Journal archive retains newest ten sessions, selects earlier session, reloads, removes only eleventh
+PASS Journal preserves legacy 0.1.14 log and interrupted current session across reload and restart
+PASS Journal quota fallback preserves complete prior sessions in memory and exports by id
+PASS Controller restart with logging off preserves archive; toggle within run resumes same session
+PASS Tank recognition uses exact blue shield and accepts different tank classes
+PASS One tank auto-selected; no tanks or no party yields no selection
+PASS Stale rows, missing textures and invisible role data never guess a single tank
+PASS Tank candidate removal and name mismatch invalidate manual selection
+PASS Multiple tanks notice once per session, no healing or Follow interference
+PASS Valid nick before startup, dry run and incomplete roster
+PASS Unavailable chat retries safely and an automatic stop resets the session nickname
+PASS Tank confirmation uses canonical nickname, announces changes and ignores temporary missing data
+PASS Tank confirmation retries failed chat, never repeats a successful send request
+PASS Native acknowledgement of a short Battle Heal entirely between two one-second polls
+PASS Native start without a gauge waits for cast duration instead of sending overlapping heal
+PASS A genuinely unacknowledged Battle Heal falls back swiftly and backs off only its target
+PASS Only the matching native spell and target acknowledge a request; early native stop is not success
+PASS Native observation preserves game methods, ignores other characters, handles oath hook nesting
+PASS Prayer never fills the post-heal HP settling window or overtakes ongoing care
+PASS Emergency group heal reaches critical ally at 652 before routine single heal
+PASS Startup chat once per session, on joining party, never in dry run or solo
+PASS Cure messages use selected category and canonical nickname, only at confirmed start
+PASS Cure message from gauge fallback and no announcement on failed cast
+PASS Potion confirmation is independent of healing and does not delay a critical cast
+PASS Benediction may save one critical member of a party at low MP, not at high MP
+PASS Balance accepts a safe redistribution despite ongoing damage, rejects unsafe forecast
+PASS Battle Heal unavailable for one target is still eligible on another
+PASS Gauge updates wake observer, preserve return value and restore original method
+PASS At 40% one severe patient gets Battle Heal ahead of mass; two severe get Group Heal
+PASS Repeated confirmed Battle Heal on a patient still under 40% has no artificial gap
+PASS Emergency is per patient, repeats through 95%, ends at threshold, and cannot leak into a later injury
+PASS Emergency patient without HP update retries after short bounded wait, never overlaps an acknowledged cast
+PASS Emergency latch is cleared on death, departure or finish; not shared among group members
+PASS Forecast avoids group and Balance if too slow for a critical patient
+PASS Optional state hooks wake only on changed local values, preserve native methods and restore latest property values
+PASS State observer is optional, read-only field untouched, stop removes handlers
+PASS A matching native cast can finish without STOP; a stale correlated gauge is ignored only with live idle evidence
+PASS Native cast unrelated gauge and busy actor are never bypassed; late stop reference ignored
+PASS Critical settling patient does not lose turn to ordinary single heal
+PASS No selected tank means no following or oath, ordinary healing remains active
+PASS Oath follows selected tank, not party leader
+PASS Resurrection needs a visible corpse in range; 1–2 single, 3+ mass, 750 inclusive
+PASS Resurrection never sacrifices healing, even when heal is unavailable; started res is locked
+PASS Res offer deduplicated until observed revival, new death is announced again
+PASS Only selected tank aggro starts raid; shield first; native burn zero starts 10s timer
+PASS Mana Burn runs without shield, prioritizes any heal, ignores unrelated zeros
+PASS Mana Burn late real start on same boss recovers timeout, unrelated target cannot confirm zero
+PASS Overlapping uncorrelated Mana Burn messages cannot falsely mark the current boss empty
+PASS Mana Burn diagnostics identify distance, missing result and preserve actual zero requirement
+PASS Old boss zero does not deplete new boss; wait for old result before another cast
+PASS Auxiliary target confirmation yields to an ordinary heal and mass res is not cast for two
+PASS Native observers preserve original arguments and results, reject Aura of Hate and restore hooks
+PASS New Root whitelist: two Purify attempts then Cleanse; not Vitalize; excludes undead/ambiguous holds
+PASS Vitalize announces Poison/Bleed only for an actual cure, not a pure heal
+PASS Local system damage 36: positive incoming only; Mana Burn observer shares and survives hook toggling
+PASS Direct physical and system alerts share a 10 s cooldown; Balance does not mask direct damage
+PASS Poison/Bleed HP and CP loss: one shared alert; no repeat for effect presence or ordinary HP loss
+PASS DoT inference ignores Balance (own and observed party cast), max changes, teleport and unknown/gapped samples
+PASS Adapter reads current own actor HP for DoT without changing the existing healing snapshot
+PASS Native Balance cast is recognized for party or self, not unrelated players
+PASS Noblesse exact Cyrillic party command; native return preserved; self and outsider ignored
+PASS Noblesse waits for effect after completed cast, announces canonical nick exactly once, then allows fresh request after loss
+PASS Noblesse checks live distance, life, skill, cooldown, MP, ore and unknown effect
+PASS Noblesse rejects dead or already buffed, drops requests on departure and expiry
+PASS Noblesse yields to healing even when heal unavailable, and to Cleanse
+PASS Live dinosaur Silence 5081 level 4 selects Cleanse, and unknown debuffs are diagnostic only
+PASS Noblesse selection is re-evaluated for sudden injury and no speculative cast
+PASS Noblesse multiple unique requests, skips out-of-range head and protects in-flight request
+PASS Noblesse without effect confirmation does not announce or auto-repeat; disabled and dry run never subscribe
+PASS Noblesse interrupted or unacknowledged cast does not announce and cannot replay a stale request
+PASS Noblesse correlated native start, confirmation before completion and no false notice
+PASS Noblesse captures packet before native mutation (0.1.22 lost this request)
+PASS Noblesse fallback route sees party chat when native dispatcher cached original switch method
+PASS Noblesse subscribes after missing chat UI and restores replaced handlers without losing queued request
+PASS Noblesse does not accept a wrong channel or stale backlog through fallback, nor record ordinary chat text
+PASS Noblesse journal records hook, exact command, rejects, queue blockers and confirmation
+PASS Noblesse already buffed: canonical nickname, no cast or queue even without resources or range
+PASS Noblesse nested dual hook copies and repeated timestamp get only one response; fresh requests remain independent
+PASS Noblesse nested untimed deliveries deduplicate within a dispatch, not across fresh requests
+PASS Noblesse equal timestamps from different party members are independent; invalid requests remain silent
 PASS Noblesse duplicate cache survives chat UI replacement and native exceptions reset dispatch
+PASS 0.1.27 Mana Burn retries 650ms after expected cast end, late same-boss result is valid
+PASS 0.1.27 no result or malformed result never implies depleted; cross-boss quarantine
+PASS 0.1.27 raid messages retry on failed send independently and succeed only once
+PASS 0.1.27 Silence after cooldown skips unreachable player, even if accessible patient HP is settling
+PASS 0.1.27 stale ordinary target selection yields to available Silence on another member
+PASS 0.1.27 Major guard never delays emergency Battle Heal after a completed Major
+PASS 0.1.27 journal stores lossless state deltas, old chunks and full quota fallback
+PASS 0.1.27 reinstalls replaced system reader without losing an outstanding Mana Burn result
+PASS 0.1.27 Mana Burn notification survives target change before regular step
 
-178 checks passed
+187 checks passed
 Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.
-PASS actual 0.1.26 payload: SHA-256 and 0.1.25 -> 0.1.26 startup update
+PASS actual 0.1.27 payload: SHA-256 and 0.1.26 -> 0.1.27 startup update
 PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures
 PASS separate settings view, main-screen collapsed diagnostics, static reference, navigation while running, saved settings and safe reload (DOM mock)
 PASS diagnostic history, selection and actual JSON download (DOM mock)
 PASS JavaScript syntax
-c62a84292eeb8edd97627abd203e29cc099a807319ef04f5b3b757c09245a9ee  Aybolit.payload.js
-c3c90019baa3b35862c1ad16325d7dab478d97666a9a70afda11f8647dc30c2c  Aybolit.user.js
-Live game test pending; browser integration not rerun for interval-only change.
+8ddf7a992e15cb1f207390192abf6dab31efe162bf8b4a6ed5f8a7f578e9ab44  Aybolit.payload.js
+1b03b939430ec73cb8c77b5931fa7dace001e14c7eb335f898b74b9aef87604e  Aybolit.user.js
+Browser integration attempted with Chrome for Testing 159: BLOCKED by environment (socket() Operation not permitted before any test). Live game test pending.
