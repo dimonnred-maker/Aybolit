@@ -1,4 +1,4 @@
-/* Aybolit payload 0.1.20 */
+/* Aybolit payload 0.1.21 */
 /* Aybolit v0.1 — deterministic healing policy; no DOM or game calls. */
 (function (root, factory) {
   const api = factory();
@@ -171,17 +171,21 @@
     if(groupAll.some(p=>need(p)&&!settling.has(p.id)&&hpct(p)<30)&&ready('group'))return action('group',null,'Экстренный массовый хил: одиночный недоступен',groupAll);
     return null;
   }
-  // Exact whitelist verified against all 436 original client dictionary records.
+  // Exact whitelist from the original 436 dictionary records, plus live-confirmed Curse Fear (1169).
   const CATEGORIES=Object.freeze({
     silence:Object.freeze([1064,1246,3074,3078,3093,3106,3121,3197,3590,4098,5176]),
     doom:Object.freeze([437,1336,3094,3107,3122,3198,5177]),
-    fear:Object.freeze([1376,3090,3103,3118,3194,4108,4689,5092,5173,5203]),
+    fear:Object.freeze([1169,1376,3090,3103,3118,3194,4108,4689,5092,5173,5203]),
     paralysis:Object.freeze([279,1170,3075,3079,3088,3101,3116,3192,4063,4064,4117,4118,4164,4189,4205,4319,4620,5171]),
     poison:Object.freeze([84,103,129,1095,1167,1168,1209,3024,3040,3041,3061,3062,3091,3104,3119,3195,4035,4036,4052,4082,4148,4182,4198,4243,4320,4582,4606,4649,5086,5174]),
+    root:Object.freeze([1201,3086,3099,3114,3190,3577,4047,4186,4197,4202,4219,4315,4483,4488,4581,4657,4658,4659,5023,5114,5116,5169]),
     bleed:Object.freeze([96,223,1237,3005,3020,3021,3052,3053,3054,3055,3092,3105,3120,3196,4088,4149,4188,4204,4579,4596,4597,4598,4615,5175])
   });
   function classify(effect,info){
-    if(info?.isDebuff===false || !effect || !finite(effect.id)||!finite(effect.level))return null;
+    if(!effect || !finite(effect.id)||!finite(effect.level))return null;
+    // Curse Fear is incorrectly marked as a buff in the live client. Only
+    // this particular verified ID overrides the false metadata flag.
+    if(info?.isDebuff===false&&effect.id!==1169)return null;
     for(const [k,ids] of Object.entries(CATEGORIES))if(ids.includes(effect.id))return k;
     return null;
   }
@@ -238,7 +242,7 @@
     // before ordinary follow-up, including Battle Heal above 50%.
     const target=ranked.find(p=>p.id===normal?.targetId);
     if(normal&&(['bene','balance'].includes(normal.key)||target&&critical(target)||normal.targetId===null&&s.group.some(p=>normal.affected.includes(p.id)&&critical(p))))return normal;
-    const eligible=(e,k)=>t>=e.until&&(k==='cleanse'?(e.cleanse===0||e.category==='silence')&&(direct(e.category)||e.tries>=2):!direct(e.category)&&e.tries<2&&(k!=='vitalize'||e.category!=='paralysis'));
+    const eligible=(e,k)=>t>=e.until&&(k==='cleanse'?(e.cleanse===0||e.category==='silence')&&(direct(e.category)||e.tries>=2):!direct(e.category)&&e.tries<2&&(k!=='vitalize'||['poison','bleed'].includes(e.category)));
     const action=(k,p,reason,heal=false)=>({type:heal?'heal':'support',key:k,skillId:SKILLS[k].id,targetId:p?.id??null,reason,affected:heal?[p.id]:[],effectRefs:p?effects.for(p).filter(e=>eligible(e,k)).map(e=>({key:e.key,generation:e.generation})):[]});
     const cure=(cats,keys)=>{
       for(const p of ranked){
@@ -256,7 +260,7 @@
     if(vital)return vital;
     if(normal)return normal;
     for(const p of ranked)if(care.has(p.id)&&pct(p.hp,p.maxHp)<c.finish&&ready('vitalize',p))return action('vitalize',p,'Дополнительное восстановление HP',true);
-    const cheap=cure(['poison','bleed'],['purify','cleanse']);
+    const cheap=cure(['root','poison','bleed'],['purify','cleanse']);
     if(cheap)return cheap;
     // A freshly completed heal may have no HP packet yet. Never fill that settling
     // window with a buff while the group is still in an active healing cycle.
@@ -336,16 +340,16 @@
   const bossValid=(a,strings)=>!!a&&a.isRemoved===false&&a.isDead===false&&a.isAttackable===true&&a.npcId>0&&(RAID_IDS.has(a.npcId)||strings?.npcTitles?.[a.npcId]==='Raid Boss');
   const OATH_ID=49807, OATH_DELAY=5000, OATH_STOP_WAIT=1800;
   const ATTACK_MESSAGE='===МЕНЯ БЬЮТ===';
-  const VERSION='0.1.20';
-  const START_MESSAGE='===БОТ "АЙБОЛИТ" ВЕРСИЯ '+VERSION+' АКТИВИРОВАН===';
-  const STOP_MESSAGE='===БОТ "АЙБОЛИТ" ВЫКЛЮЧЕН===';
+  const VERSION='0.1.21';
+  const START_MESSAGE='===Бот "Айболит" версия '+VERSION+' активирован===';
+  const STOP_MESSAGE='===Бот "Айболит" выключен===';
   const ALERT_INTERVAL=10000, ALERT_MAX_AGE=1000, FOLLOW_STOP_TIMEOUT=30000;
   function inParty(n,id){
     const members=n?.community?.partyMembers;
     return members instanceof Map && [...members.values()].some(p=>p?.objectId>0&&p.objectId!==id);
   }
   const TANK_TEXTURE='L2UI_CH3.PartyWnd.party_styleicon3_3';
-  const TANK_MESSAGE='===НЕ УКАЗАН ОСНОВНОЙ ТАНК===';
+  const TANK_MESSAGE='===Не указан основной танк===';
   // Read the actual role icon, not the character's name, party position or leader.
   // Unknown/unrendered rows must not turn a partial roster into a single tank.
   function readPartyTanks(n,selfId){
@@ -402,7 +406,7 @@
       positionValid:!!pos&&[pos.x,pos.y,pos.z].every(finite)};
   }
   class Adapter {
-    constructor(getGame = ()=>globalThis.renderManager?.manGame, now=nowDefault) { this.getGame=getGame; this.now=now; }
+    constructor(getGame = ()=>globalThis.renderManager?.manGame, now=nowDefault) { this.getGame=getGame; this.now=now; this.systemObservers=new WeakMap(); }
     identity() {
       const game=this.getGame(), network=game?.manNetwork;
       return {game,network,character:network?.actors?.userInfo?.objectId};
@@ -480,10 +484,14 @@
       const pc=n.items.sharedItemReuse.get(ITEMS.mana);
       const tankRoster=readPartyTanks(n,me.objectId), tankId=resolveMainTank(tankRoster,tankName).tank?.id;
       const selfActor=n.actors.objects?.get?.(me.objectId);
+      const liveSelf=selfActor?.objectId===me.objectId&&selfActor.isRemoved===false;
+      const actorHp=liveSelf&&finite(selfActor.curHp)&&finite(selfActor.maxHp)&&selfActor.maxHp>0;
+      const damageVitals={hp:actorHp?selfActor.curHp:me.curHp,maxHp:actorHp?selfActor.maxHp:me.maxHp,
+        hpSource:actorHp?'actor':'userInfo',cp:me.curCp,maxCp:me.maxCp};
       const nativeIdle=selfActor?.objectId===me.objectId&&selfActor.isRemoved===false&&selfActor.skill===null&&selfActor.pendingSkill===null;
       const enemy=n.actors.objects?.get?.(bossId);
       const boss=bossValid(enemy,strings)?{id:enemy.objectId,npcId:enemy.npcId,name:enemy.name,distance:distance(n.deps?.render?.player?.position??me,enemy.actor?.position??enemy.position)}:null;
-      return {boss,game:g,network:n, self:group[0],group,skills,oath,tankRoster,tankName,inParty:inParty(n,me.objectId),follow:followState(n,me,tankId),cast,castStart:gauge?.startedAt??null,nativeIdle,target:n.getTargetId(),
+      return {boss,damageVitals,game:g,network:n, self:group[0],group,skills,oath,tankRoster,tankName,inParty:inParty(n,me.objectId),follow:followState(n,me,tankId),cast,castStart:gauge?.startedAt??null,nativeIdle,target:n.getTargetId(),
         castSpd:me.castSpd, shots:blessedShotState(n,strings), ore:itemCount(inv,ITEMS.ore), potions:itemCount(inv,ITEMS.mana), holyWater:itemCount(inv,ITEMS.holyWater),
         potionObjectId:pot?.objectId??null,potionCooldown:itemCooldown(n.items.sharedItemReuse,ITEMS.mana,this.now()),potionReceived:pc?.receivedAt??null};
     }
@@ -491,13 +499,34 @@
     selectEnemy(s,id) {
       if(s.network.getTargetId()!==id)s.network.session.game.action(id,s.network.deps.render.player.position,false);
     }
-    observeBurnResults(n,notify){
+    observeSystemMessages(n,notify){
       const o=n?.community,key='readSystemMessage',original=o?.[key];
       if(typeof original!=='function')return null;
-      const own=Object.getOwnPropertyDescriptor(o,key);
-      const wrapper=function(...args){const result=original.apply(this,args);try{if(result?.id===1867)notify(result);}catch{}return result;};
-      o[key]=wrapper;if(o[key]!==wrapper)return null;
-      return ()=>{if(o[key]===wrapper){if(own)Object.defineProperty(o,key,own);else delete o[key];}};
+      let shared=this.systemObservers.get(o);
+      // One shared observer for Mana Burn and incoming damage; toggling either
+      // subscriber cannot detach the other's hook or leave a stale callback.
+      if(!shared||o[key]!==shared.wrapper){
+        const own=Object.getOwnPropertyDescriptor(o,key),listeners=new Set();
+        const wrapper=function(...args){
+          const result=original.apply(this,args);
+          for(const callback of listeners)try{callback(result);}catch{}
+          return result;
+        };
+        try{o[key]=wrapper;}catch{return null;}
+        if(o[key]!==wrapper)return null;
+        shared={wrapper,listeners,restore:()=>{if(o[key]===wrapper){if(own)Object.defineProperty(o,key,own);else delete o[key];}}};
+        this.systemObservers.set(o,shared);
+      }
+      shared.listeners.add(notify);
+      return ()=>{
+        shared.listeners.delete(notify);
+        if(shared.listeners.size)return;
+        shared.restore();
+        if(this.systemObservers.get(o)===shared)this.systemObservers.delete(o);
+      };
+    }
+    observeBurnResults(n,notify){
+      return this.observeSystemMessages(n,m=>{if(m?.id===1867)notify(m);});
     }
     cast(s,id) { s.network.combat.useSkill(id); }
     drink(s) { s.network.useItem(s.potionObjectId); }
@@ -533,6 +562,8 @@
       const emit=(type,id,skill,targetId,seconds,transient,castRef)=>{
         const me=n.actors?.userInfo;
         if(!n.actors?.inWorld||!me||me.curHp<=0||me.isDead||me.isAlikeDead)return;
+        if(type==='start'&&skill===SKILLS.balance.id&&(id===me.objectId||n.community?.partyMembers?.has(id))&&finite(seconds)&&seconds>=0&&seconds<=60)
+          notify({type:'balance',duration:seconds*1000});
         if(type==='start'&&id!==me.objectId&&skill===28&&n.community?.partyMembers?.has(id)){notify({type:'aggro',casterId:id,targetId});return;}
         if(id!==me.objectId)return;
         if(type==='start'&&(transient||!Object.values(SKILLS).some(d=>d.id===skill)||!finite(seconds)||seconds<0||seconds>60))return;
@@ -631,28 +662,37 @@
       return ()=>{for(const undo of clean.reverse())try{undo();}catch{}};
     }
     observeHits(n,notify) {
+      const confirmed=()=>{
+        const id=n.actors?.userId, me=n.actors?.userInfo;
+        if(n.actors?.inWorld&&me?.objectId===id&&me.curHp>0&&!me.isDead&&!me.isAlikeDead&&inParty(n,id))notify(id);
+      };
+      const clean=[];
       const combat=n?.combat, original=combat?.readAttackHit;
-      if(typeof original!=='function')return null;
-      const own=Object.getOwnPropertyDescriptor(combat,'readAttackHit');
-      const wrapper=function(...args){
-        // Keep the original result, arguments, this, and error semantics.
-        const hit=original.apply(this,args);
+      if(typeof original==='function'){
+        const own=Object.getOwnPropertyDescriptor(combat,'readAttackHit');
+        const wrapper=function(...args){
+          // Keep the original result, arguments, this, and error semantics.
+          const hit=original.apply(this,args);
+          try{if(hit?.targetObjectId===n.actors?.userId&&!hit.isMiss&&finite(hit.damage)&&hit.damage>0)confirmed();}catch{}
+          return hit;
+        };
         try{
-          const id=n.actors?.userId, me=n.actors?.userInfo;
-          if(n.actors?.inWorld&&me?.objectId===id&&me.curHp>0&&!me.isDead&&!me.isAlikeDead&&inParty(n,id)&&
-             hit?.targetObjectId===id&&!hit.isMiss&&finite(hit.damage)&&hit.damage>0)notify(id);
-        }catch{/* An optional notification must never break client combat. */}
-        return hit;
-      };
-      try{combat.readAttackHit=wrapper;}catch{return null;}
-      if(combat.readAttackHit!==wrapper)return null;
-      return ()=>{
-        // Respect other wrappers installed after ours. The controller also
-        // invalidates its callback, even when a later wrapper retains ours.
-        if(combat.readAttackHit!==wrapper)return;
-        if(own)Object.defineProperty(combat,'readAttackHit',own);
-        else delete combat.readAttackHit;
-      };
+          combat.readAttackHit=wrapper;
+          if(combat.readAttackHit===wrapper)clean.push(()=>{
+            if(combat.readAttackHit!==wrapper)return;
+            if(own)Object.defineProperty(combat,'readAttackHit',own);
+            else delete combat.readAttackHit;
+          });
+        }catch{}
+      }
+      // ID 36 is the verified incoming-damage event for both skills and
+      // regular hits. Ignore resistance, dodges, outgoing damage and malformed values.
+      const undo=this.observeSystemMessages(n,m=>{
+        const amount=m?.params?.[1];
+        if(m?.id===36&&typeof m.params?.[0]==='string'&&m.params[0]&&typeof amount==='string'&&/^\d+$/.test(amount)&&finite(Number(amount))&&Number(amount)>0)confirmed();
+      });
+      if(undo)clean.push(undo);
+      return clean.length?()=>{for(const restore of clean.reverse())try{restore();}catch{}}:null;
     }
     sendAttackAlert(s) { return this.sendPartyAlert(s,ATTACK_MESSAGE); }
     sendPartyAlert(s,message) {
@@ -787,7 +827,7 @@
       this.followRun=null;this.followStop=null;this.followStopTimer=null;this.autoTimer=true;
       this.oathCleanup=null;this.oathToken=null;this.oathQueue=null;this.oathCast=null;this.oathSeen=null;
       this.skillCleanup=null;this.skillToken=null;this.stateCleanup=null;this.wakeToken=null;this.lastTick=null;this.tickGap=null;
-      this.hitCleanup=null;this.hitToken=null;this.hitPending=null;this.lastHit=-Infinity;this.lastAlert=-Infinity;
+      this.hitCleanup=null;this.hitToken=null;this.hitPending=null;this.lastHit=-Infinity;this.lastAlert=-Infinity;this.dotSample=null;this.balanceUntil=-Infinity;
       this.tankName='';this.tankAlertSent=false;this.tankAlertNext=-Infinity;this.tankConfirmedId=null;this.tankConfirmNext=-Infinity;
       this.startNoticeSent=false;this.startNoticeNext=-Infinity;this.potionPending=null;
       this.raid=null;this.burnTicket=null;this.burnCleanup=null;this.resWait=new Map();this.resourceNotices=new Map();this.journal=new Journal();this.pending=null;this.last=null;this.shotRequests=new Map();this.shotNotice='';this.logs=[];this.status='Остановлен';this.timer=null;this.errors=0;
@@ -819,11 +859,14 @@
       catch{this.log('Оповещение о старте: чат недоступен');}
     }
     cureNotice(q,s){
-      if(q.cureNotified||this.dry||!s.inParty||!['cleanse','purify'].includes(q.action.key)||!q.action.debuff)return;
+      if(q.cureNotified||this.dry||!s.inParty||!['cleanse','purify','vitalize'].includes(q.action.key))return;
       q.cureNotified=true;
       const p=s.group.find(p=>p.id===q.action.targetId);
       if(!p?.name)return;
-      const msg='===СНИМАЮ '+q.action.debuff.toUpperCase()+' С '+p.name+' ('+SKILLS[q.action.key].name.toUpperCase()+')===';
+      const cats=q.action.debuff?[q.action.debuff]:q.action.key==='vitalize'?
+        [...new Set((q.action.effectRefs??[]).flatMap(ref=>{const e=this.effects.entries.get(ref.key);return e?.generation===ref.generation&&['poison','bleed'].includes(e.category)?[e]:[];}).map(e=>e.category))]:[];
+      if(!cats.length)return;
+      const msg='===Снимаю '+cats.map(cat=>cat.toUpperCase()).join(', ')+' с '+p.name+' ('+SKILLS[q.action.key].name.toUpperCase()+')===';
       try{if(this.adapter.sendPartyAlert?.(s,msg))this.log('Чат группы: '+msg);}
       catch{this.log('Оповещение о дебафе: чат недоступен');}
     }
@@ -836,7 +879,7 @@
         // clear the last announcement, so the same tank is not announced again.
         if(choice.tank.id===this.tankConfirmedId||t<this.tankConfirmNext)return;
         this.tankConfirmNext=t+5000;
-        const message='===ТАНК ОПРЕДЕЛЕН: '+choice.tank.name+'===';
+        const message='===Танк определен: '+choice.tank.name+'===';
         try{
           if(this.adapter.sendPartyAlert?.(s,message)){
             this.tankConfirmedId=choice.tank.id;this.tankConfirmNext=-Infinity;this.log('Чат группы: '+message);
@@ -884,7 +927,7 @@
       this.effects=new C.Effects();this.prayerDue=0;this.running=true;this.dry=dry;this.game=s.game;this.network=s.network;this.character=s.self.id;this.active=new Set();this.emergencyCare.clear();this.loss.clear();this.blocked.clear();this.settling.clear();this.pending=null;this.errors=0;this.last=s;this.logs=[];this.shotRequests.clear();this.shotNotice='';
       this.tankAlertSent=false;this.tankAlertNext=-Infinity;this.tankConfirmedId=null;this.tankConfirmNext=-Infinity;
       this.startNoticeSent=false;this.startNoticeNext=-Infinity;this.potionPending=null;
-      this.raid=null;this.burnTicket=null;this.resWait.clear();this.resourceNotices.clear();this.journal.detach();
+      this.raid=null;this.burnTicket=null;this.balanceUntil=-Infinity;this.resWait.clear();this.resourceNotices.clear();this.journal.detach();
       if(this.settings.diagnosticLog)this.journal.start(this.settings,this.character,dry,false);
       this.log(dry?'Симуляция: команды не отправляются':'Лечение включено');
       this.status=dry?'Симуляция':'Активен';
@@ -944,6 +987,7 @@
       try{this.skillCleanup=this.adapter.observeOwnSkills(this.network,e=>{
         if(!this.running||this.skillToken!==token)return;
         if(e.type==='aggro'){this.onAggro(e);return;}
+        if(e.type==='balance'){this.balanceUntil=Math.max(this.balanceUntil,this.now()+e.duration+1500);return;}
         const q=this.pending;if(e.type==='wake'){this.queueWake();return;}
         if(e.type==='start'&&e.skill===1398&&(!q||q.action.key!=='manaBurn'||q.action.targetId!==e.targetId||!['start','casting'].includes(q.phase))){
           this.burnTicket={raid:null,until:this.now()+e.duration+3000};return;
@@ -1000,8 +1044,8 @@
     }
     raidNotices(s){
       const r=this.raid;if(!r)return;
-      if(r.started&&!r.startNotified){r.startNotified=true;this.actionNotice(s,'===ЖГУ МАНУ===');}
-      if(r.depleted&&!r.zeroNotified){r.zeroNotified=true;this.actionNotice(s,'===МАНА СОЖЖЕНА===');}
+      if(r.started&&!r.startNotified){r.startNotified=true;this.actionNotice(s,'===Жгу ману===');}
+      if(r.depleted&&!r.zeroNotified){r.zeroNotified=true;this.actionNotice(s,'===Мана сожжена===');}
     }
     choose(s,t){
       const normal=C.chooseAction(s,this.active,this.config,new Set(this.blocked.keys()),new Set(this.settling.keys()),this.effects,t,this.prayerDue,this.emergencyCare);
@@ -1036,7 +1080,7 @@
       if(!RES.has(q.action.key)||q.resNotified)return;
       q.resNotified=true;
       const names=q.action.affected.map(id=>s.group.find(p=>p.id===id)?.name).filter(Boolean);
-      if(names.length)this.actionNotice(s,'===ВОСКРЕШАЮ '+names.join(', ')+'===');
+      if(names.length)this.actionNotice(s,'===Воскрешаю '+names.join(', ')+'===');
     }
     detachOathHook(){
       this.oathToken=null;this.oathQueue=null;this.oathSeen=null;
@@ -1115,7 +1159,7 @@
     detachHitHook(){
       this.hitToken=null;
       try{this.hitCleanup?.();}catch{/* optional hook cleanup */}
-      this.hitCleanup=null;this.hitPending=null;this.lastHit=-Infinity;this.lastAlert=-Infinity;
+      this.hitCleanup=null;this.hitPending=null;this.lastHit=-Infinity;this.lastAlert=-Infinity;this.dotSample=null;
     }
     syncHitHook(){
       this.detachHitHook();
@@ -1125,10 +1169,30 @@
         this.hitCleanup=this.adapter.observeHits(this.network,id=>{
           if(this.hitToken!==token||!this.running||this.dry||!this.settings.attackAlert||id!==this.character)return;
           const t=this.now();
-          this.lastHit=t;this.hitPending=t;
+          this.recordHit(t,'direct');
         });
       }catch{this.hitCleanup=null;}
-      if(!this.hitCleanup){this.hitToken=null;this.log('Оповещение: обработчик физических ударов недоступен');}
+      if(!this.hitCleanup){this.hitToken=null;this.log('Оповещение: обработчики прямого урона недоступны');}
+    }
+    recordHit(t,source){
+      if(source==='direct'||this.hitPending===null||this.hitSource!=='direct'||t-this.hitPending>ALERT_MAX_AGE)this.hitSource=source;
+      this.lastHit=t;this.hitPending=t;
+    }
+    observePeriodicDamage(s,t){
+      if(this.dry||!this.settings.attackAlert||!s.inParty||!C.alive(s.self)||s.follow?.teleporting){this.dotSample=null;return;}
+      const p=s.self, v=s.damageVitals??p;
+      const dots=Array.isArray(p.effects)?p.effects.filter(e=>['poison','bleed'].includes(e.category)).map(e=>e.id+':'+e.level):[];
+      const current={hp:v.hp,maxHp:v.maxHp,cp:v.cp,maxCp:v.maxCp,hpSource:v.hpSource,dots,generation:s.follow?.generation,t};
+      const previous=this.dotSample;this.dotSample=current;
+      // Only a new HP/CP decrease with a confirmed ongoing Poison/Bleed
+      // effect. Reset on zone changes, observation gaps and unknown effects.
+      if(!previous||t-previous.t>ALERT_MAX_AGE||previous.generation!==current.generation||!dots.some(id=>previous.dots.includes(id)))return;
+      // Balance Life transfers HP without damage. Suppress only the inferred
+      // periodic event, never an explicit positive hit or system event.
+      const balance=this.pending?.action?.key==='balance'&&this.pending.phase!=='target';
+      if(balance||t<this.balanceUntil||this.settling.get(p.id)?.balance)return;
+      const fell=(k,max)=>finite(current[k])&&finite(previous[k])&&finite(current[max])&&current[max]>0&&current[max]===previous[max]&&current[k]>=0&&current[k]<previous[k];
+      if((current.hpSource===previous.hpSource&&fell('hp','maxHp'))||fell('cp','maxCp'))this.recordHit(t,'poison-or-bleed');
     }
     flushHit(s,t){
       if(!this.settings.attackAlert||!s.inParty){this.hitPending=null;this.lastHit=-Infinity;this.lastAlert=-Infinity;return;}
@@ -1139,6 +1203,7 @@
       // Rate-limit attempts as well as successful sends; a chat error never
       // stalls the spell queue. No message is sent without a fresh hit.
       this.lastAlert=t;
+      if(this.journal.active)this.journal.add('attack-alert',{source:this.hitSource});
       try{if(this.adapter.sendAttackAlert?.(s))this.log('Чат группы: '+ATTACK_MESSAGE);}catch{this.log('Оповещение: чат недоступен');}
     }
     clearFollowStop(){
@@ -1211,14 +1276,14 @@
       const need=p=>C.alive(p)&&(this.active.has(p.id)||C.pct(p.hp,p.maxHp)<=c.start);
       const mass=s.group.filter(p=>C.inRange(p,c.groupRange)&&(C.pct(p.hp,p.maxHp)<=c.groupStart||c.groupContinuing&&need(p)));
       const alerts=[];
-      if(known('group')&&mass.length>=c.groupMin&&s.ore<4||known('major')&&s.ore<1&&s.group.some(p=>C.inRange(p,c.singleRange)&&need(p)))alerts.push(['ore','SPIRIT ORE']);
-      if(known('cleanse')&&s.holyWater<1&&s.group.some(p=>C.inRange(p,c.singleRange)&&this.effects.for(p).some(e=>['silence','doom','fear'].includes(e.category)||e.tries>=2)))alerts.push(['water',"EINHASAD'S HOLY WATER"]);
-      if(c.potion&&s.potions===0&&C.pct(s.self.mp,s.self.maxMp)<=c.potionMp)alerts.push(['mana','ЗЕЛИЙ МАНЫ']);
-      if(s.shots?.state==='empty')alerts.push(['shots:'+s.shots.itemId,'BLESSED SPIRITSHOT ('+s.shots.grade+'-GRADE)']);
+      if(known('group')&&mass.length>=c.groupMin&&s.ore<4||known('major')&&s.ore<1&&s.group.some(p=>C.inRange(p,c.singleRange)&&need(p)))alerts.push(['ore','Spirit Ore']);
+      if(known('cleanse')&&s.holyWater<1&&s.group.some(p=>C.inRange(p,c.singleRange)&&this.effects.for(p).some(e=>['silence','doom','fear'].includes(e.category)||e.tries>=2)))alerts.push(['water',"Einhasad's Holy Water"]);
+      if(c.potion&&s.potions===0&&C.pct(s.self.mp,s.self.maxMp)<=c.potionMp)alerts.push(['mana','зелий маны']);
+      if(s.shots?.state==='empty')alerts.push(['shots:'+s.shots.itemId,'Blessed Spiritshot ('+s.shots.grade+'-GRADE)']);
       for(const [key,name] of alerts){
         if(t<(this.resourceNotices.get(key)??-Infinity))continue;
         this.resourceNotices.set(key,t+60000);
-        const msg='===НЕ ХВАТАЕТ '+name+'===';
+        const msg='===Не хватает '+name+'===';
         try{if(this.adapter.sendPartyAlert?.(s,msg))this.log('Чат группы: '+msg);}catch{this.log('Оповещение: чат недоступен');}
       }
     }
@@ -1256,7 +1321,7 @@
         const id=this.adapter.identity?.();
         if(id && id.game===this.game && id.network===this.network && id.character===this.character){
           // Same character is temporarily unavailable (e.g. loading a new zone).
-          this.pending=null;this.raid=null;this.burnTicket=null;this.potionPending=null;this.settling.clear();this.loss.clear();this.emergencyCare.clear();this.hitPending=null;this.oathQueue=null;this.oathCast=null;
+          this.pending=null;this.raid=null;this.burnTicket=null;this.potionPending=null;this.settling.clear();this.loss.clear();this.emergencyCare.clear();this.hitPending=null;this.dotSample=null;this.oathQueue=null;this.oathCast=null;
           if(this.followRun){this.followRun.suspended=true;this.followRun.owned=false;}
           this.clearFollowStop();this.status='Ожидаем загрузку клиента';
           return;
@@ -1289,7 +1354,7 @@
         const a=choose();this.status=a?`Симуляция: ${SKILLS[a.key].name} — ${s.group.find(p=>p.id===a.targetId)?.name??a.reason}`:
           C.potionNeeded(s,this.config)?'Симуляция: зелье маны':'Симуляция: ожидание';return;
       }
-      this.startNotice(s,t);this.flushHit(s,t);this.observeFollow(s);this.resourceAlerts(s,t);this.tankNotice(s,t);this.raidNotices(s);
+      this.startNotice(s,t);this.observePeriodicDamage(s,t);this.flushHit(s,t);this.observeFollow(s);this.resourceAlerts(s,t);this.tankNotice(s,t);this.raidNotices(s);
       if(this.handleOathCast(s,t))return;
       const oathDue=this.oathDue(s,t);
       if(oathDue&&this.pending?.phase==='target')this.pending=null;
@@ -1447,6 +1512,7 @@
       this.pending=null;this.errors=0;
       this.effects.complete(q.action,t);
       if(q.action.key==='prayer')this.prayerDue=t+19*60*1000;
+      if(q.action.key==='balance')this.balanceUntil=Math.max(this.balanceUntil,t+1500);
       if(RES.has(q.action.key))for(const id of q.action.affected){const p=s.group.find(p=>p.id===id);if(p&&!C.alive(p))this.resWait.set(id,t+60000);}
       for(const [id,hp] of (AUX.has(q.action.key)?[]:q.baseline)){
         const p=s.group.find(p=>p.id===id);if(!C.alive(p))continue;
@@ -1500,7 +1566,7 @@
     .actions{display:flex;margin:9px 0}.actions button{width:100%}.actions button{border-radius:7px;padding:8px 6px;font-weight:750;border:1px solid #51685b;background:#2c3b32}.actions .start{background:#70d69b;border-color:#70d69b;color:#10271b}.actions .stop{background:#a54141;border-color:#b85757;color:#fff}
     .quiet{color:#9eaea3;font-size:11px}
     details{border-top:1px solid #324339;margin-top:10px;padding-top:8px}summary{cursor:pointer;color:#cce0d1;font-weight:650;user-select:none}.settings{padding-top:7px;display:grid;gap:6px}.setting{display:flex;justify-content:space-between;align-items:center;gap:7px;min-height:25px;font-size:11px}.setting input[type=number]{width:48px;min-width:0;flex:none;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px;text-align:right}.setting input[type=checkbox]{accent-color:#70d69b;width:15px;height:15px;margin:0;flex:none}.setting small{color:#9aac9f}.setting .label{flex:1;min-width:0;overflow-wrap:anywhere}.setting.range{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:4px;justify-items:stretch}.setting.range .label{grid-column:1/-1}.setting.range input[type=number]{width:100%;text-align:center}.setting.range .quiet{text-align:center}.setting.tank{display:grid;grid-template-columns:minmax(0,1fr);gap:4px}.setting.tank input{width:100%;min-width:0;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px}.settings{grid-template-columns:minmax(0,1fr)}.reset{max-width:100%;white-space:normal;overflow-wrap:anywhere;font-size:11px;background:#223229;border:1px solid #43584a;border-radius:5px;padding:6px}.log-select{width:100%;min-width:0;margin:6px 0;padding:4px;background:#1a251e;color:#eef6ee;border:1px solid #486052;border-radius:4px;font-size:11px}.foot{font-size:10px;color:#9bad9f;margin-top:8px}.check{display:flex;align-items:center;gap:6px;font-size:11px;color:#b8c9bc}.check input{accent-color:#70d69b;margin:0;flex:none}.warning{color:#e3ba76}
-    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.20 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
+    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.21 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
     <div class="body" id="body"><div class="status"><span class="dot" id="dot"></span><span id="status">Ожидаем клиент</span></div>
     <div class="actions"><button class="start" id="toggle">Включить</button></div>
     <div class="warning quiet" id="shotWarning" style="margin-top:5px" hidden></div>

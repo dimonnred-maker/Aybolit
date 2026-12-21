@@ -170,17 +170,21 @@
     if(groupAll.some(p=>need(p)&&!settling.has(p.id)&&hpct(p)<30)&&ready('group'))return action('group',null,'Экстренный массовый хил: одиночный недоступен',groupAll);
     return null;
   }
-  // Exact whitelist verified against all 436 original client dictionary records.
+  // Exact whitelist from the original 436 dictionary records, plus live-confirmed Curse Fear (1169).
   const CATEGORIES=Object.freeze({
     silence:Object.freeze([1064,1246,3074,3078,3093,3106,3121,3197,3590,4098,5176]),
     doom:Object.freeze([437,1336,3094,3107,3122,3198,5177]),
-    fear:Object.freeze([1376,3090,3103,3118,3194,4108,4689,5092,5173,5203]),
+    fear:Object.freeze([1169,1376,3090,3103,3118,3194,4108,4689,5092,5173,5203]),
     paralysis:Object.freeze([279,1170,3075,3079,3088,3101,3116,3192,4063,4064,4117,4118,4164,4189,4205,4319,4620,5171]),
     poison:Object.freeze([84,103,129,1095,1167,1168,1209,3024,3040,3041,3061,3062,3091,3104,3119,3195,4035,4036,4052,4082,4148,4182,4198,4243,4320,4582,4606,4649,5086,5174]),
+    root:Object.freeze([1201,3086,3099,3114,3190,3577,4047,4186,4197,4202,4219,4315,4483,4488,4581,4657,4658,4659,5023,5114,5116,5169]),
     bleed:Object.freeze([96,223,1237,3005,3020,3021,3052,3053,3054,3055,3092,3105,3120,3196,4088,4149,4188,4204,4579,4596,4597,4598,4615,5175])
   });
   function classify(effect,info){
-    if(info?.isDebuff===false || !effect || !finite(effect.id)||!finite(effect.level))return null;
+    if(!effect || !finite(effect.id)||!finite(effect.level))return null;
+    // Curse Fear is incorrectly marked as a buff in the live client. Only
+    // this particular verified ID overrides the false metadata flag.
+    if(info?.isDebuff===false&&effect.id!==1169)return null;
     for(const [k,ids] of Object.entries(CATEGORIES))if(ids.includes(effect.id))return k;
     return null;
   }
@@ -237,7 +241,7 @@
     // before ordinary follow-up, including Battle Heal above 50%.
     const target=ranked.find(p=>p.id===normal?.targetId);
     if(normal&&(['bene','balance'].includes(normal.key)||target&&critical(target)||normal.targetId===null&&s.group.some(p=>normal.affected.includes(p.id)&&critical(p))))return normal;
-    const eligible=(e,k)=>t>=e.until&&(k==='cleanse'?(e.cleanse===0||e.category==='silence')&&(direct(e.category)||e.tries>=2):!direct(e.category)&&e.tries<2&&(k!=='vitalize'||e.category!=='paralysis'));
+    const eligible=(e,k)=>t>=e.until&&(k==='cleanse'?(e.cleanse===0||e.category==='silence')&&(direct(e.category)||e.tries>=2):!direct(e.category)&&e.tries<2&&(k!=='vitalize'||['poison','bleed'].includes(e.category)));
     const action=(k,p,reason,heal=false)=>({type:heal?'heal':'support',key:k,skillId:SKILLS[k].id,targetId:p?.id??null,reason,affected:heal?[p.id]:[],effectRefs:p?effects.for(p).filter(e=>eligible(e,k)).map(e=>({key:e.key,generation:e.generation})):[]});
     const cure=(cats,keys)=>{
       for(const p of ranked){
@@ -255,7 +259,7 @@
     if(vital)return vital;
     if(normal)return normal;
     for(const p of ranked)if(care.has(p.id)&&pct(p.hp,p.maxHp)<c.finish&&ready('vitalize',p))return action('vitalize',p,'Дополнительное восстановление HP',true);
-    const cheap=cure(['poison','bleed'],['purify','cleanse']);
+    const cheap=cure(['root','poison','bleed'],['purify','cleanse']);
     if(cheap)return cheap;
     // A freshly completed heal may have no HP packet yet. Never fill that settling
     // window with a buff while the group is still in an active healing cycle.

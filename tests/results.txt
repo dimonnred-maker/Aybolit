@@ -54,7 +54,7 @@ PASS Independent mass threshold starts group heal only at chosen threshold; ongo
 PASS Emergency lower/upper thresholds and actual 100 percent finish
 PASS Non-range setting edit does not resample active thresholds
 PASS Group start at its exact threshold activates both patients even above individual start
-PASS All 436 original dictionary rows, exactly 100 unique whitelist IDs, every exclusion
+PASS All 436 original dictionary rows, 123 whitelist IDs including live Curse Fear, every exclusion
 PASS Silence priority over ordinary heal; equal priority lowest HP; critical heal precedes cure
 PASS Stabilize <30 through 50, then cure before Battle Heal, then finish; repeat if HP falls again
 PASS Two combined Purify/Vitalize attempts then one Cleanse; timers, renewal, independent targets
@@ -144,10 +144,18 @@ PASS Mana Burn runs without shield, prioritizes any heal, ignores unrelated zero
 PASS Old boss zero does not deplete new boss; wait for old result before another cast
 PASS Auxiliary target confirmation yields to an ordinary heal and mass res is not cast for two
 PASS Native observers preserve original arguments and results, reject Aura of Hate and restore hooks
+PASS New Root whitelist: two Purify attempts then Cleanse; not Vitalize; excludes undead/ambiguous holds
+PASS Vitalize announces Poison/Bleed only for an actual cure, not a pure heal
+PASS Local system damage 36: positive incoming only; Mana Burn observer shares and survives hook toggling
+PASS Direct physical and system alerts share a 10 s cooldown; Balance does not mask direct damage
+PASS Poison/Bleed HP and CP loss: one shared alert; no repeat for effect presence or ordinary HP loss
+PASS DoT inference ignores Balance (own and observed party cast), max changes, teleport and unknown/gapped samples
+PASS Adapter reads current own actor HP for DoT without changing the existing healing snapshot
+PASS Native Balance cast is recognized for party or self, not unrelated players
 
-146 checks passed
+154 checks passed
 Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.
-PASS actual 0.1.20 payload: SHA-256 and 0.1.19 -> 0.1.20 startup update
+PASS actual 0.1.21 payload: SHA-256 and 0.1.20 -> 0.1.21 startup update
 PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures
 PASS separate settings view, main-screen collapsed diagnostics, static reference, navigation while running, saved settings and safe reload (DOM mock)
 PASS diagnostic history, selection and actual JSON download (DOM mock)

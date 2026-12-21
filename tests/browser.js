@@ -34,7 +34,7 @@ const fs=require('node:fs');const os=require('node:os');const path=require('node
  assert.equal(await panel.locator('#reference').evaluate(el=>el.open),false);
  assert.equal(await panel.locator('#healingSettings').evaluate(el=>el.open),false);
  await panel.getByText('Необходимые требования',{exact:true}).click();
- assert.equal(await panel.locator('#skills li').count(),10);
+ assert.equal(await panel.locator('#skills li').count(),Object.keys(require('../core.js').SKILLS).length);
  assert.match(await panel.locator('#reference').textContent(),/Превосходное зелье маны/);
  assert.match(await panel.locator('#reference').textContent(),/Blessed Spiritshot/);
  assert.match(await panel.locator('#reference').textContent(),/Мин. уровень: 40/);
