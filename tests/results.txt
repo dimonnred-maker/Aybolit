@@ -167,13 +167,19 @@ PASS Noblesse fallback route sees party chat when native dispatcher cached origi
 PASS Noblesse subscribes after missing chat UI and restores replaced handlers without losing queued request
 PASS Noblesse does not accept a wrong channel or stale backlog through fallback, nor record ordinary chat text
 PASS Noblesse journal records hook, exact command, rejects, queue blockers and confirmation
+PASS Noblesse already buffed: canonical nickname, no cast or queue even without resources or range
+PASS Noblesse nested dual hook copies and repeated timestamp get only one response; fresh requests remain independent
+PASS Noblesse nested untimed deliveries deduplicate within a dispatch, not across fresh requests
+PASS Noblesse equal timestamps from different party members are independent; invalid requests remain silent
+PASS Noblesse duplicate cache survives chat UI replacement and native exceptions reset dispatch
 
-169 checks passed
+174 checks passed
 Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.
-PASS actual 0.1.23 payload: SHA-256 and 0.1.22 -> 0.1.23 startup update
+PASS actual 0.1.24 payload: SHA-256 and 0.1.23 -> 0.1.24 startup update
 PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures
 PASS separate settings view, main-screen collapsed diagnostics, static reference, navigation while running, saved settings and safe reload (DOM mock)
 PASS diagnostic history, selection and actual JSON download (DOM mock)
 PASS JavaScript syntax
-c9addfe0e9271aa2c4ed47fd77a2fc431c1b23333c2607e44cc8700451eb22b5  Aybolit.payload.js
-NOT RUN: tests/browser.js — Chromium unavailable; integrated live game test pending.
+bec72beb615c4271dcfad325e8ee681bc888f6c556a5c4a3ab67ea5ce9f02307  Aybolit.payload.js
+5ab4efde1774b5fd5757dfcd15b0b85d7a28c6cf90ac69afaf7783582ed4ab6f  Aybolit.user.js
+BLOCKED: tests/browser.js — Chromium launcher exists but /usr/lib/chromium/chromium is missing; live game test pending.

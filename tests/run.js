@@ -805,7 +805,7 @@ test('Startup chat once per session, on joining party, never in dry run or solo'
  const f=fake(snapshot(undefined,{inParty:false}));const messages=[];
  f.a.sendPartyAlert=(_,msg)=>{messages.push(msg);return true;};
  f.ctrl.start(false,false);f.step();assert.deepEqual(messages,[]);
- f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.23 активирован===']);
+ f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.24 активирован===']);
  f.ctrl.stop();f.ctrl.stop();assert.equal(messages.at(-1),'===Бот "Айболит" выключен===');assert.equal(messages.length,2);
  f.ctrl.start(true,false);f.step();assert.equal(messages.length,2);
  f.ctrl.stop();f.ctrl.start(false,false);f.step();assert.equal(messages.length,3);
@@ -1151,7 +1151,7 @@ test('Noblesse waits for effect after completed cast, announces canonical nick e
  assert.deepEqual(f.notices(),[]);f.g.manGUI.gauges.clear();f.step(800);
  assert.deepEqual(f.notices(),[]);f.step();assert.deepEqual(f.requests,[['cast',1323]]);
  f.row.arrEffects=[{id:1323,level:1}];f.step();f.message();f.step();
- assert.deepEqual(f.notices(),['===Накладываю NOBLESSE BLESSING на Tank===']);assert.equal(f.requests.length,1);
+ assert.deepEqual(f.notices(),['===Накладываю NOBLESSE BLESSING на Tank===','===Tank, у тебя уже есть NOBLESSE BLESSING===']);assert.equal(f.requests.length,1);
  f.row.arrEffects=[];f.message();f.step();assert.deepEqual(f.requests,[['cast',1323],['cast',1323]]);
 });
 test('Noblesse checks live distance, life, skill, cooldown, MP, ore and unknown effect',()=>{
@@ -1278,5 +1278,53 @@ test('Noblesse journal records hook, exact command, rejects, queue blockers and 
  assert(events.some(e=>e.type==='noblesse-queue'&&e.phase==='confirm'));
  assert(events.some(e=>e.type==='noblesse-queue'&&e.outcome==='effect-confirmed'));
  assert.deepEqual(f.notices(),['===Накладываю NOBLESSE BLESSING на Tank===']);
+});
+// 0.1.24 — acknowledge an existing confirmed buff once per actual request.
+test('Noblesse already buffed: canonical nickname, no cast or queue even without resources or range',()=>{
+ const f=noblesseFixture();f.row.arrEffects=[{id:1323}];f.actor.position.x=900;
+ f.n.items.inventory.get(1).count=0;f.me.curMp=1;f.target(0);f.ctrl.start(false,false);
+ f.message({time:100});f.step();
+ assert.deepEqual(f.notices(),['===Tank, у тебя уже есть NOBLESSE BLESSING===']);
+ assert.equal(f.ctrl.noblesseQueue.size,0);assert(!f.requests.some(r=>r[0]==='target'||r[0]==='cast'));
+});
+test('Noblesse nested dual hook copies and repeated timestamp get only one response; fresh requests remain independent',()=>{
+ const f=noblesseFixture();f.row.arrEffects=[{id:1323}];
+ const wnd={exL2wChannelText(m){return m.text;}};f.n.ui.channelChatWnd=wnd;
+ f.sw.exL2wChannelText=m=>wnd.exL2wChannelText({...m});
+ f.ctrl.journal=new (require('../client.js').Journal)(journalStore());
+ f.ctrl.setConfig({...conf,diagnosticLog:true});f.ctrl.start(false,false);
+ const packet={kind:4,channel:0,backlog:false,senderId:20,text:'НОБЛ',time:100};
+ assert.equal(f.sw.exL2wChannelText(packet),'НОБЛ');wnd.exL2wChannelText({...packet});
+ assert.equal(f.notices().length,1);f.message({time:101});
+ assert.equal(f.notices().length,2);f.step();assert.deepEqual(f.requests,[]);
+ f.ctrl.stop();assert(f.ctrl.journal.export().events.some(e=>e.type==='noblesse-duplicate-route'));
+});
+test('Noblesse nested untimed deliveries deduplicate within a dispatch, not across fresh requests',()=>{
+ const f=noblesseFixture();f.row.arrEffects=[{id:1323}];
+ const wnd={exL2wChannelText(m){return m.text;}};f.n.ui.channelChatWnd=wnd;
+ f.sw.exL2wChannelText=m=>wnd.exL2wChannelText({...m});
+ f.ctrl.start(false,false);f.message();assert.equal(f.notices().length,1);
+ f.message();assert.equal(f.notices().length,2);
+});
+test('Noblesse equal timestamps from different party members are independent; invalid requests remain silent',()=>{
+ const f=noblesseFixture();f.row.arrEffects=[{id:1323}];
+ const other={...f.member,objectId:30,name:'Завхоз'};f.n.community.partyMembers.set(30,other);
+ f.n.actors.objects.set(30,{objectId:30,isRemoved:false,position:{x:200,y:0,z:0}});
+ f.n.ui.partyWnd.arrMembers.push({member:other,arrEffects:[{id:1323}]});
+ f.ctrl.start(false,false);
+ for(const extra of [{kind:5},{channel:1},{backlog:true},{text:'дай НОБЛ'},{text:'нобл'},{text:'NOBL'},{senderId:10},{senderId:999}])f.message({time:100,...extra});
+ assert.deepEqual(f.notices(),[]);f.message({time:100});f.message({time:100,senderId:30});
+ assert.deepEqual(f.notices(),['===Tank, у тебя уже есть NOBLESSE BLESSING===','===Завхоз, у тебя уже есть NOBLESSE BLESSING===']);
+ f.ctrl.stop();f.message({time:101});assert.equal(f.notices().length,2);
+});
+test('Noblesse duplicate cache survives chat UI replacement and native exceptions reset dispatch',()=>{
+ const f=noblesseFixture();f.row.arrEffects=[{id:1323}];
+ f.sw.exL2wChannelText=m=>{if(m.fail)throw new Error('native fail');return 'ok';};
+ f.ctrl.start(false,false);assert.throws(()=>f.message({time:100,fail:true}),/native fail/);
+ assert.equal(f.notices().length,0);f.message({time:100});assert.equal(f.notices().length,1);
+ const replaced={exL2wChannelText(){return 'new';}};f.n.ui.chatSwitch=replaced;f.step();
+ const packet={kind:4,channel:0,backlog:false,senderId:20,text:'НОБЛ',time:100};
+ assert.equal(replaced.exL2wChannelText(packet),'new');assert.equal(f.notices().length,1);
+ replaced.exL2wChannelText({...packet,time:101});assert.equal(f.notices().length,2);
 });
 console.log(`\n${passed} checks passed`);

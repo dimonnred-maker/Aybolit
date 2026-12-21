@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Aybolit
 // @namespace    https://github.com/dimonnred-maker/Aybolit
-// @version      0.1.23
+// @version      0.1.24
 // @description  Помощник бишопа L2W.io: автохил группы и зелье маны
 // @match        https://l2w.io/*
 // @match        https://*.l2w.io/*
@@ -60,7 +60,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
 /* Tampermonkey entry; downloaded code runs in the game page, not the GM sandbox. */
 (async()=>{
   'use strict';
-  const installed='0.1.23';
+  const installed='0.1.24';
   const page=typeof unsafeWindow==='undefined'?window:unsafeWindow;
   if(page.__AybolitBooting||page.__BishopHelperPanel)return;
   page.__AybolitBooting=true;
@@ -410,7 +410,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
   const NOBLESSE_REQUEST_TTL=60000, NOBLESSE_CONFIRM_TTL=10000;
   const OATH_ID=49807, OATH_DELAY=5000, OATH_STOP_WAIT=1800;
   const ATTACK_MESSAGE='===МЕНЯ БЬЮТ===';
-  const VERSION='0.1.23';
+  const VERSION='0.1.24';
   const START_MESSAGE='===Бот "Айболит" версия '+VERSION+' активирован===';
   const STOP_MESSAGE='===Бот "Айболит" выключен===';
   const ALERT_INTERVAL=10000, ALERT_MAX_AGE=1000, FOLLOW_STOP_TIMEOUT=30000;
@@ -573,7 +573,10 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
     observeNoblesseRequests(n,notify,diagnostic=()=>{}){
       const key='exL2wChannelText',routes=['chatSwitch','channelChatWnd'];
       const hooks=new Map(),received=Object.fromEntries(routes.map(r=>[r,0]));
-      let active=true;
+      // One server message can arrive through both UI routes (even as copies).
+      // Bound the replay cache; retain it across UI hook refreshes for this session.
+      const recent=new Map();
+      let active=true,dispatch=null;
       const report=(type,data)=>{try{diagnostic(type,data);}catch{}};
       const restore=h=>{
         h.active=false;
@@ -597,15 +600,32 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
             if(active&&h.active)try{
               received[route]++;
               const raw=args[0];
-              if(raw?.text==='НОБЛ')m={kind:raw.kind,channel:raw.channel,backlog:raw.backlog,senderId:raw.senderId};
+              if(raw?.text==='НОБЛ')m={kind:raw.kind,channel:raw.channel,backlog:raw.backlog,senderId:raw.senderId,time:raw.time};
             }catch{}
-            const result=original.apply(this,args);
-            if(m&&active&&h.active)try{
-              const valid=m.kind===4&&m.channel===0&&m.backlog===false&&Number.isSafeInteger(m.senderId)&&m.senderId>0;
-              report('receive',{route,...m,valid});
-              if(valid)notify(m.senderId,route);
-            }catch(e){report('error',{route,stage:'delivery',message:String(e?.message??e).slice(0,200)});}
-            return result;
+            const root=dispatch===null;
+            if(root)dispatch=new Set();
+            try{
+              const result=original.apply(this,args);
+              if(m&&active&&h.active)try{
+                const valid=m.kind===4&&m.channel===0&&m.backlog===false&&Number.isSafeInteger(m.senderId)&&m.senderId>0;
+                report('receive',{route,...m,valid});
+                if(valid){
+                  const timed=Number.isSafeInteger(m.time)&&m.time>0;
+                  const eventKey=m.senderId+':'+(timed?m.time:'untimed');
+                  if(dispatch.has(eventKey)||(timed&&recent.has(eventKey))){
+                    report('duplicate-route',{route,id:m.senderId,time:m.time??null});
+                  }else{
+                    dispatch.add(eventKey);
+                    if(timed){
+                      recent.set(eventKey,true);
+                      if(recent.size>512)recent.delete(recent.keys().next().value);
+                    }
+                    notify(m.senderId,route);
+                  }
+                }
+              }catch(e){report('error',{route,stage:'delivery',message:String(e?.message??e).slice(0,200)});}
+              return result;
+            }finally{if(root)dispatch=null;}
           };
           try{o[key]=h.wrapper;}catch{continue;}
           if(o[key]!==h.wrapper)continue;
@@ -1176,7 +1196,11 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
         const p=s.group.find(p=>p.id===id&&!p.self);
         if(!p)return reject('not-in-party');
         if(!C.alive(p))return reject('dead-member');
-        if(p.noblesse===true)return reject('already-buffed');
+        if(p.noblesse===true){
+          reject('already-buffed');
+          this.actionNotice(s,'==='+p.name+', у тебя уже есть NOBLESSE BLESSING===');
+          return;
+        }
         this.noblesseQueue.set(id,{phase:'queued',until:this.now()+NOBLESSE_REQUEST_TTL});
         diag('queue',{id,name:p.name,phase:'queued',route,distance:p.distance,effect:p.noblesse??null});
         this.log('Запрос НОБЛ: '+p.name);this.queueWake();
@@ -1778,7 +1802,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
     .actions{display:flex;margin:9px 0}.actions button{width:100%}.actions button{border-radius:7px;padding:8px 6px;font-weight:750;border:1px solid #51685b;background:#2c3b32}.actions .start{background:#70d69b;border-color:#70d69b;color:#10271b}.actions .stop{background:#a54141;border-color:#b85757;color:#fff}
     .quiet{color:#9eaea3;font-size:11px}
     details{border-top:1px solid #324339;margin-top:10px;padding-top:8px}summary{cursor:pointer;color:#cce0d1;font-weight:650;user-select:none}.settings{padding-top:7px;display:grid;gap:6px}.setting{display:flex;justify-content:space-between;align-items:center;gap:7px;min-height:25px;font-size:11px}.setting input[type=number]{width:48px;min-width:0;flex:none;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px;text-align:right}.setting input[type=checkbox]{accent-color:#70d69b;width:15px;height:15px;margin:0;flex:none}.setting small{color:#9aac9f}.setting .label{flex:1;min-width:0;overflow-wrap:anywhere}.setting.range{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:4px;justify-items:stretch}.setting.range .label{grid-column:1/-1}.setting.range input[type=number]{width:100%;text-align:center}.setting.range .quiet{text-align:center}.setting.tank{display:grid;grid-template-columns:minmax(0,1fr);gap:4px}.setting.tank input{width:100%;min-width:0;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px}.settings{grid-template-columns:minmax(0,1fr)}.reset{max-width:100%;white-space:normal;overflow-wrap:anywhere;font-size:11px;background:#223229;border:1px solid #43584a;border-radius:5px;padding:6px}.log-select{width:100%;min-width:0;margin:6px 0;padding:4px;background:#1a251e;color:#eef6ee;border:1px solid #486052;border-radius:4px;font-size:11px}.foot{font-size:10px;color:#9bad9f;margin-top:8px}.check{display:flex;align-items:center;gap:6px;font-size:11px;color:#b8c9bc}.check input{accent-color:#70d69b;margin:0;flex:none}.warning{color:#e3ba76}
-    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.23 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
+    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.24 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
     <div class="body" id="body"><div class="status"><span class="dot" id="dot"></span><span id="status">Ожидаем клиент</span></div>
     <div class="actions"><button class="start" id="toggle">Включить</button></div>
     <div class="warning quiet" id="shotWarning" style="margin-top:5px" hidden></div>

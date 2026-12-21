@@ -64,7 +64,7 @@
   const NOBLESSE_REQUEST_TTL=60000, NOBLESSE_CONFIRM_TTL=10000;
   const OATH_ID=49807, OATH_DELAY=5000, OATH_STOP_WAIT=1800;
   const ATTACK_MESSAGE='===МЕНЯ БЬЮТ===';
-  const VERSION='0.1.23';
+  const VERSION='0.1.24';
   const START_MESSAGE='===Бот "Айболит" версия '+VERSION+' активирован===';
   const STOP_MESSAGE='===Бот "Айболит" выключен===';
   const ALERT_INTERVAL=10000, ALERT_MAX_AGE=1000, FOLLOW_STOP_TIMEOUT=30000;
@@ -227,7 +227,10 @@
     observeNoblesseRequests(n,notify,diagnostic=()=>{}){
       const key='exL2wChannelText',routes=['chatSwitch','channelChatWnd'];
       const hooks=new Map(),received=Object.fromEntries(routes.map(r=>[r,0]));
-      let active=true;
+      // One server message can arrive through both UI routes (even as copies).
+      // Bound the replay cache; retain it across UI hook refreshes for this session.
+      const recent=new Map();
+      let active=true,dispatch=null;
       const report=(type,data)=>{try{diagnostic(type,data);}catch{}};
       const restore=h=>{
         h.active=false;
@@ -251,15 +254,32 @@
             if(active&&h.active)try{
               received[route]++;
               const raw=args[0];
-              if(raw?.text==='НОБЛ')m={kind:raw.kind,channel:raw.channel,backlog:raw.backlog,senderId:raw.senderId};
+              if(raw?.text==='НОБЛ')m={kind:raw.kind,channel:raw.channel,backlog:raw.backlog,senderId:raw.senderId,time:raw.time};
             }catch{}
-            const result=original.apply(this,args);
-            if(m&&active&&h.active)try{
-              const valid=m.kind===4&&m.channel===0&&m.backlog===false&&Number.isSafeInteger(m.senderId)&&m.senderId>0;
-              report('receive',{route,...m,valid});
-              if(valid)notify(m.senderId,route);
-            }catch(e){report('error',{route,stage:'delivery',message:String(e?.message??e).slice(0,200)});}
-            return result;
+            const root=dispatch===null;
+            if(root)dispatch=new Set();
+            try{
+              const result=original.apply(this,args);
+              if(m&&active&&h.active)try{
+                const valid=m.kind===4&&m.channel===0&&m.backlog===false&&Number.isSafeInteger(m.senderId)&&m.senderId>0;
+                report('receive',{route,...m,valid});
+                if(valid){
+                  const timed=Number.isSafeInteger(m.time)&&m.time>0;
+                  const eventKey=m.senderId+':'+(timed?m.time:'untimed');
+                  if(dispatch.has(eventKey)||(timed&&recent.has(eventKey))){
+                    report('duplicate-route',{route,id:m.senderId,time:m.time??null});
+                  }else{
+                    dispatch.add(eventKey);
+                    if(timed){
+                      recent.set(eventKey,true);
+                      if(recent.size>512)recent.delete(recent.keys().next().value);
+                    }
+                    notify(m.senderId,route);
+                  }
+                }
+              }catch(e){report('error',{route,stage:'delivery',message:String(e?.message??e).slice(0,200)});}
+              return result;
+            }finally{if(root)dispatch=null;}
           };
           try{o[key]=h.wrapper;}catch{continue;}
           if(o[key]!==h.wrapper)continue;
@@ -830,7 +850,11 @@
         const p=s.group.find(p=>p.id===id&&!p.self);
         if(!p)return reject('not-in-party');
         if(!C.alive(p))return reject('dead-member');
-        if(p.noblesse===true)return reject('already-buffed');
+        if(p.noblesse===true){
+          reject('already-buffed');
+          this.actionNotice(s,'==='+p.name+', у тебя уже есть NOBLESSE BLESSING===');
+          return;
+        }
         this.noblesseQueue.set(id,{phase:'queued',until:this.now()+NOBLESSE_REQUEST_TTL});
         diag('queue',{id,name:p.name,phase:'queued',route,distance:p.distance,effect:p.noblesse??null});
         this.log('Запрос НОБЛ: '+p.name);this.queueWake();
