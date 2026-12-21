@@ -266,14 +266,14 @@ const support=(s,...keys)=>{for(const k of keys)s.skills[k].ready=true;return s;
 const policy=(s,tracker=new C.Effects(),t=0,active=new Set(),c=conf)=>{
  tracker.update(s.group);const care=C.updateActive(s.group,active,c);tracker.testEmergency=C.updateEmergency(s.group,tracker.testEmergency??new Set(),c,care);return C.chooseAction(s,care,c,new Set(),new Set(),tracker,t,Infinity,tracker.testEmergency);
 };
-test('All 436 original dictionary rows, 123 whitelist IDs including live Curse Fear, every exclusion',()=>{
+test('All 436 original dictionary rows, 124 whitelist IDs including live Curse Fear and dinosaur Silence, every exclusion',()=>{
  assert.equal(rawDebuffs.length,436);assert.equal(new Set(rawDebuffs.map(x=>x.id)).size,436);
  const expected=new Map(Object.entries(whitelist).flatMap(([k,ids])=>ids.map(id=>[id,k.toLowerCase()])));
- assert.equal(expected.size,123);assert.equal(C.classify({id:1169,level:8},{isDebuff:false}),'fear');
+ assert.equal(expected.size,124);assert.equal(C.classify({id:1169,level:8},{isDebuff:false}),'fear');
  for(const x of rawDebuffs){assert.equal(C.classify({id:x.id,level:1},{...x,isDebuff:true}),expected.get(x.id)??null,x.name);}
  assert.deepEqual(Object.fromEntries(Object.entries(C.CATEGORIES).map(([k,ids])=>[k,[...ids]])),Object.fromEntries(Object.entries(whitelist).map(([k,v])=>[k.toLowerCase(),v])));
  assert.equal(C.classify({id:1064,level:1},{isDebuff:false}),null);
- for(const id of [1069,367,1042,3016,3070,3571,4131,4215,1375,5081,4482,5145])assert(!expected.has(id));
+ for(const id of [1069,367,1042,3016,3070,3571,4131,4215,1375,4482,5145])assert(!expected.has(id));
 });
 test('Silence priority over ordinary heal; equal priority lowest HP; critical heal precedes cure',()=>{
  const s=support(snapshot([person(1,5000),person(2,4500,5000,{effects:[effect(1064,'silence')]}),person(3,4000,5000,{effects:[effect(5176,'silence')]})]),'cleanse');
@@ -805,7 +805,7 @@ test('Startup chat once per session, on joining party, never in dry run or solo'
  const f=fake(snapshot(undefined,{inParty:false}));const messages=[];
  f.a.sendPartyAlert=(_,msg)=>{messages.push(msg);return true;};
  f.ctrl.start(false,false);f.step();assert.deepEqual(messages,[]);
- f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.24 активирован===']);
+ f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.25 активирован===']);
  f.ctrl.stop();f.ctrl.stop();assert.equal(messages.at(-1),'===Бот "Айболит" выключен===');assert.equal(messages.length,2);
  f.ctrl.start(true,false);f.step();assert.equal(messages.length,2);
  f.ctrl.stop();f.ctrl.start(false,false);f.step();assert.equal(messages.length,3);
@@ -1004,6 +1004,26 @@ test('Mana Burn runs without shield, prioritizes any heal, ignores unrelated zer
  f.begin(1398,99);f.result(123);f.s.group[1].hp=3500;f.step(900);assert.deepEqual(f.requests.at(-1),['target',2]);
  f.s.target=2;f.step();assert.equal(f.ctrl.pending.action.type,'heal');
 });
+test('Mana Burn late real start on same boss recovers timeout, unrelated target cannot confirm zero',()=>{
+ const f=auxFake(raidGroup(),{boss,target:99},{manaBurn:true});
+ f.aggro();f.step();f.step(1250);assert(f.ctrl.blocked.has('manaBurn:99'));
+ f.begin(1398,100);f.result(0);assert(!f.ctrl.raid.depleted);
+ f.begin(1398,99);assert(!f.ctrl.blocked.has('manaBurn:99'));f.result(0);assert(f.ctrl.raid.depleted);
+ const count=f.requests.length;f.step(14900);assert.equal(f.requests.length,count);
+ f.step(101);assert.equal(f.requests.length,count+1);
+});
+test('Overlapping uncorrelated Mana Burn messages cannot falsely mark the current boss empty',()=>{
+ const f=auxFake(raidGroup(),{boss,target:99},{manaBurn:true});
+ f.aggro();f.step();f.begin(1398,99);f.begin(1398,100);f.result(0);assert(!f.ctrl.raid.depleted);
+ f.result(0);assert(!f.ctrl.raid.depleted);f.step(4000);assert(!f.ctrl.raid.depleted);
+});
+test('Mana Burn diagnostics identify distance, missing result and preserve actual zero requirement',()=>{
+ const f=auxFake(raidGroup(),{boss:{...boss,distance:950},target:99},{manaBurn:true});
+ f.aggro();f.step();assert.deepEqual(f.requests,[]);assert(f.ctrl.burnBlockers(f.s,f.now(),null).includes('range'));
+ f.s.boss.distance=200;f.step();f.begin(1398,99);f.step(900);
+ assert(f.ctrl.burnBlockers(f.s,f.now(),null).includes('waiting-result'));
+ f.step(3000);assert(!f.ctrl.raid.depleted);assert.deepEqual(f.requests,[['cast',1398],['cast',1398]]);
+});
 test('Old boss zero does not deplete new boss; wait for old result before another cast',()=>{
  const f=auxFake(raidGroup(),{boss,target:99},{manaBurn:true});
  f.aggro();f.step();f.begin(1398,99);f.s.boss={...boss,id:100};f.aggro(2,100);f.result(0);assert(!f.ctrl.raid.depleted);f.step(900);assert.deepEqual(f.requests.at(-1),['enemy',100]);
@@ -1177,6 +1197,18 @@ test('Noblesse yields to healing even when heal unavailable, and to Cleanse',()=
  const g=noblesseFixture();g.ctrl.start(false,false);g.message();g.member.curHp=3500;g.n.items.skills.delete(1401);g.step();assert.equal(g.requests.length,0);
  const h=noblesseFixture();h.n.items.skills.set(1409,{level:1});h.g.manGUI.knownSkills.set(1409,1);
  h.n.items.inventory.set(2,{itemId:8874,count:10});h.row.arrEffects=[{id:1064,level:1}];h.ctrl.start(false,false);h.message();h.step();assert.deepEqual(h.requests,[['cast',1409]]);
+});
+test('Live dinosaur Silence 5081 level 4 selects Cleanse, and unknown debuffs are diagnostic only',()=>{
+ const f=noblesseFixture();f.n.items.skills.set(1409,{level:1});f.g.manGUI.knownSkills.set(1409,1);
+ f.n.items.inventory.set(2,{itemId:8874,count:10});
+ f.n.ui.getStrings=()=>({skillInfos:{'5081:4':{name:'Silence',isDebuff:true},'9999:1':{name:'Unknown curse',isDebuff:true},'1307:3':{name:'Prayer',isDebuff:false}}});
+ f.row.arrEffects=[{id:5081,level:4,duration:20},{id:9999,level:1},{id:1307,level:3}];
+ assert.deepEqual(f.adapter.capture().group[1].effects,[{id:5081,level:4,duration:20,category:'silence'}]);
+ assert.equal(f.adapter.capture().group[1].unrecognizedDebuffs,undefined);
+ assert.deepEqual(f.adapter.capture('',null,true).group[1].unrecognizedDebuffs,[{id:9999,level:1,name:'Unknown curse'}]);
+ f.ctrl.journal=new (require('../client.js').Journal)(journalStore());f.ctrl.setConfig({...conf,diagnosticLog:true});
+ f.ctrl.start(false,false);f.step();assert.deepEqual(f.requests,[['cast',1409]]);
+ assert.deepEqual(f.ctrl.journal.export().events.find(e=>e.type==='state').group[1].unrecognizedDebuffs,[{id:9999,level:1,name:'Unknown curse'}]);
 });
 test('Noblesse selection is re-evaluated for sudden injury and no speculative cast',()=>{
  const f=noblesseFixture();f.target(0);f.ctrl.start(false,false);f.message();f.step();f.me.curHp=3500;f.step();

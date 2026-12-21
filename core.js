@@ -171,9 +171,9 @@
     if(groupAll.some(p=>need(p)&&!settling.has(p.id)&&hpct(p)<30)&&ready('group'))return action('group',null,'Экстренный массовый хил: одиночный недоступен',groupAll);
     return null;
   }
-  // Exact whitelist from the original 436 dictionary records, plus live-confirmed Curse Fear (1169).
+  // Exact whitelist from the original 436 dictionary records, plus live-confirmed effects Curse Fear (1169) and dinosaur Silence (5081).
   const CATEGORIES=Object.freeze({
-    silence:Object.freeze([1064,1246,3074,3078,3093,3106,3121,3197,3590,4098,5176]),
+    silence:Object.freeze([1064,1246,3074,3078,3093,3106,3121,3197,3590,4098,5081,5176]),
     doom:Object.freeze([437,1336,3094,3107,3122,3198,5177]),
     fear:Object.freeze([1169,1376,3090,3103,3118,3194,4108,4689,5092,5173,5203]),
     paralysis:Object.freeze([279,1170,3075,3079,3088,3101,3116,3192,4063,4064,4117,4118,4164,4189,4205,4319,4620,5171]),
