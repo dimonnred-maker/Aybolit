@@ -65,7 +65,7 @@
   const NOBLESSE_REQUEST_TTL=60000, NOBLESSE_CONFIRM_TTL=10000;
   const OATH_ID=49807, OATH_DELAY=5000, OATH_STOP_WAIT=1800;
   const ATTACK_MESSAGE='===МЕНЯ БЬЮТ===';
-  const VERSION='0.1.27';
+  const VERSION='0.1.28';
   const START_MESSAGE='===Бот "Айболит" версия '+VERSION+' активирован===';
   const STOP_MESSAGE='===Бот "Айболит" выключен===';
   const ALERT_INTERVAL=10000, ALERT_MAX_AGE=1000, FOLLOW_STOP_TIMEOUT=30000;

@@ -24,6 +24,23 @@ test('Heals self if most injured',()=>{let s=snapshot([person(1,3000),person(2,5
 test('Major group on two wounded patients',()=>{let s=snapshot([person(1,4000),person(2,4000)]);assert.equal(decide(s).key,'group');});
 test('Mass healing includes bishop and ignores out-of-range members',()=>{let s=snapshot([person(1,4000),person(2,4000,5000,{distance:741}),person(3,4000,5000,{distance:730})]);let a=decide(s);assert.equal(a.key,'group');assert.deepEqual(a.affected,[1,3]);});
 test('Restore advantageous for large HP tank',()=>{let s=snapshot([person(1,5000),person(2,8100,12000)]);assert.equal(decide(s).key,'restore');});
+test('0.1.28 Restore wins with greater total HP even if lower HP per second and less than 25% extra',()=>{
+ const s=snapshot([person(1,5000),person(2,2400,3700)]);
+ assert(1110<988*1.25);assert(1110/s.skills.restore.time<988/s.skills.major.time);
+ assert.equal(decide(s).key,'restore');
+});
+test('0.1.28 Restore on tank with high estimated Major Heal, and equal heal favors Major',()=>{
+ const s=snapshot([person(1,5000),person(2,6315,10311)]);
+ s.skills.major.heal=2700;assert.equal(decide(s).key,'restore');
+ s.skills.major.heal=10311*0.3;assert.equal(decide(s).key,'major');
+});
+test('0.1.28 Restore still honors sampled deficit, group and emergency priority, and MP',()=>{
+ const s=snapshot([person(1,5000),person(2,6500,10000)]);
+ assert.equal(decide(s,new Set(),C.config({...conf,restoreDeficit:40,restoreDeficitMax:40})).key,'major');
+ s.self.mp=100;assert.equal(decide(s).key,'major');s.self.mp=4000;
+ s.group.push(person(3,3500));assert.equal(decide(s).key,'group');
+ s.group.pop();s.group[1].hp=3900;assert.equal(decide(s).key,'battle');
+});
 test('Restore not preferred if cooling down',()=>{let s=snapshot([person(1,5000),person(2,8100,12000)]);s.skills.restore.ready=false;assert.equal(decide(s).key,'major');});
 test('Restore not chosen if projected damage dangerous',()=>{let s=snapshot([person(1,5000),person(2,8100,12000,{lossRate:1000})]);assert.equal(decide(s).key,'major');});
 test('Weighted Balance Life only when safe',()=>{let s=snapshot([person(1,5000),person(2,1000)]);assert.equal(decide(s).key,'balance');s=snapshot([person(1,2000),person(2,500)]);assert.equal(decide(s).key,'group');});
@@ -33,10 +50,10 @@ test('Never heal corpses or unknown coordinates',()=>{let s=snapshot([person(1,5
 test('Single-target range limit 600',()=>{let s=snapshot([person(1,5000),person(2,3000,5000,{distance:601})]);assert.equal(decide(s),null);s.group[1].distance=600;assert.equal(decide(s).targetId,2);});
 test('Potion at 60% inclusive, not during reuse or if empty',()=>{let s=snapshot([person(1,5000,5000,{mp:2400,maxMp:4000})]);assert(C.potionNeeded(s,conf));s.potionCooldown=10;assert(!C.potionNeeded(s,conf));s.potionCooldown=0;s.self.mp=2401;assert(!C.potionNeeded(s,conf));s.self.mp=2400;s.potions=0;assert(!C.potionNeeded(s,conf));});
 test('Item reuse based on receivedAt, old record expires',()=>{let m=new Map([[9681,{remainingSeconds:20,receivedAt:1000}]]);assert.equal(itemCooldown(m,9681,11000),10000);assert.equal(itemCooldown(m,9681,21000),0);assert.equal(distance({x:0,y:0,z:0},{x:600,y:0,z:0}),600);});
-test('No cast before target confirmation; single request per phase',()=>{let f=fake(snapshot([person(1,5000),person(2,3500)],{target:0}));assert(f.ctrl.start(false,false));f.step();f.step();assert.deepEqual(f.requests,[['target',2]]);f.s.target=2;f.step();f.step();assert.deepEqual(f.requests,[['target',2],['cast',1401]]);});
-test('End of gauge immediately enables another injured target without fixed delay',()=>{let f=fake(snapshot([person(1,5000),person(2,3500),person(3,5000)]));f.ctrl.start(false,false);f.step();f.s.cast=3000;f.s.castStart=100;f.step();f.s.group[2].hp=1600;f.step();assert.equal(f.requests.length,1);f.s.cast=0;f.step();assert.deepEqual(f.requests,[['cast',1401],['target',3]]);});
+test('No cast before target confirmation; single request per phase',()=>{let f=fake(snapshot([person(1,5000),person(2,3600)],{target:0}));assert(f.ctrl.start(false,false));f.step();f.step();assert.deepEqual(f.requests,[['target',2]]);f.s.target=2;f.step();f.step();assert.deepEqual(f.requests,[['target',2],['cast',1401]]);});
+test('End of gauge immediately enables another injured target without fixed delay',()=>{let f=fake(snapshot([person(1,5000),person(2,3600),person(3,5000)]));f.ctrl.start(false,false);f.step();f.s.cast=3000;f.s.castStart=100;f.step();f.s.group[2].hp=1600;f.step();assert.equal(f.requests.length,1);f.s.cast=0;f.step();assert.deepEqual(f.requests,[['cast',1401],['target',3]]);});
 test('Lagging health update does not trigger redundant cast',()=>{let f=fake(snapshot([person(1,5000),person(2,3900)]));f.ctrl.start(false,false);f.step();f.s.cast=3000;f.s.castStart=100;f.step();f.s.cast=0;f.step();assert.equal(f.requests.length,1);f.s.group[1].hp=4888;f.step();assert.equal(f.requests.length,1);assert(!f.ctrl.active.has(2));});
-test('Continues after HP update above 80 but below 95',()=>{let f=fake(snapshot([person(1,5000),person(2,3400)]));f.ctrl.start(false,false);f.step();f.s.cast=3000;f.s.castStart=100;f.step();f.s.cast=0;f.step();f.s.group[1].hp=4188;f.step();assert.deepEqual(f.requests,[['cast',1401]]);f.step(199);assert.equal(f.requests.length,1);f.step(1);assert.deepEqual(f.requests,[['cast',1401],['cast',1401]]);});
+test('Continues after HP update above 80 but below 95',()=>{let f=fake(snapshot([person(1,5000),person(2,3600)]));f.ctrl.start(false,false);f.step();f.s.cast=3000;f.s.castStart=100;f.step();f.s.cast=0;f.step();f.s.group[1].hp=4188;f.step();assert.deepEqual(f.requests,[['cast',1401]]);f.step(199);assert.equal(f.requests.length,1);f.step(1);assert.deepEqual(f.requests,[['cast',1401],['cast',1401]]);});
 test('Potion request once, no spam before confirmation',()=>{let f=fake(snapshot([person(1,5000,5000,{mp:2000})]));f.ctrl.start(false,false);f.step();f.step();f.step();assert.deepEqual(f.requests,[['potion']]);f.s.potions=9;f.s.potionCooldown=20000;f.s.potionReceived=200;f.step();assert.equal(f.requests.length,1);});
 test('No potion during an ongoing cast; stop on death',()=>{let f=fake(snapshot([person(1,5000,5000,{mp:2000})],{cast:1000}));f.ctrl.start(false,false);f.step();assert.equal(f.requests.length,0);f.s.self.hp=0;f.step();assert(!f.ctrl.running);});
 test('Dry run never sends game actions',()=>{let f=fake(snapshot([person(1,5000,5000,{mp:2000}),person(2,3000)]));f.ctrl.start(true,false);f.step();assert.equal(f.requests.length,0);assert.match(f.ctrl.status,/Симуляция/);});
@@ -97,11 +114,11 @@ test('Unconfirmed auto-shot retries only after 5 seconds',()=>{
  const f=fake(snapshot(undefined,{shots:inactiveShot()}));f.ctrl.start(false,false);f.step();f.step(4999);assert.equal(f.requests.length,1);f.step(1);assert.equal(f.requests.length,2);
 });
 test('Auto-shot request precedes urgent heal without fixed wait',()=>{
- const f=fake(snapshot([person(1,5000),person(2,3500)],{shots:inactiveShot()}));f.ctrl.start(false,false);f.step();
+ const f=fake(snapshot([person(1,5000),person(2,3600)],{shots:inactiveShot()}));f.ctrl.start(false,false);f.step();
  assert.deepEqual(f.requests,[['autoShot',3951,true],['cast',1401]]);
 });
 test('Empty shots never block healing; dry run never requests auto-shot',()=>{
- const f=fake(snapshot([person(1,5000),person(2,3500)],{shots:inactiveShot({count:0,state:'empty'})}));f.ctrl.start(false,false);f.step();assert.deepEqual(f.requests,[['cast',1401]]);
+ const f=fake(snapshot([person(1,5000),person(2,3600)],{shots:inactiveShot({count:0,state:'empty'})}));f.ctrl.start(false,false);f.step();assert.deepEqual(f.requests,[['cast',1401]]);
  const d=fake(snapshot(undefined,{shots:inactiveShot()}));d.ctrl.start(true,false);d.step();assert.deepEqual(d.requests,[]);
 });
 test('Current cast defers enabling auto-shot, then new weapon grade selects new ID',()=>{
@@ -109,10 +126,10 @@ test('Current cast defers enabling auto-shot, then new weapon grade selects new 
  f.s.shots=inactiveShot({grade:'S',itemId:3952});f.step();assert.deepEqual(f.requests,[['autoShot',3951,true],['autoShot',3952,true]]);
  f.ctrl.stop();f.step();assert.equal(f.requests.length,2);
 });
-test('Major at exactly 80%, battle at exactly 40%, major just above 40%',()=>{
+test('Major at exactly 80%, battle at exactly 40%, safe Restore just above 40%',()=>{
   assert.equal(decide(snapshot([person(1,5000),person(2,4000)])).key,'major');
   assert.equal(decide(snapshot([person(1,5000),person(2,2000)])).key,'battle');
-  assert.equal(decide(snapshot([person(1,5000),person(2,2001)])).key,'major');
+  assert.equal(decide(snapshot([person(1,5000),person(2,2001)])).key,'restore');
 });
 test('Group at exactly 80% for two, not one, mass beats noncritical singles',()=>{
   assert.equal(decide(snapshot([person(1,4000),person(2,4000)])).key,'group');
@@ -386,7 +403,7 @@ test('Follow resumes after manual movement and healing, stops at 300, restarts a
  f.s.follow.followingLeader=true;f.step();f.s.follow.followingLeader=false;f.s.follow.locomotion=true;f.step(10000);
  assert.equal(f.calls.length,1);
  f.s.follow.locomotion=false;f.step();assert.deepEqual(f.calls.at(-1),['follow',2]);
- f.s.group[1].hp=3500;f.step();assert.deepEqual(f.calls.at(-1),['cast',1401]);
+ f.s.group[1].hp=3600;f.step();assert.deepEqual(f.calls.at(-1),['cast',1401]);
  f.s.cast=3000;f.s.castStart=100;f.step();f.s.cast=0;f.s.group[1].hp=5000;f.step(3000);assert.deepEqual(f.calls.at(-1),['follow',2]);
  f.s.follow.followingLeader=true;f.s.follow.distance=300;f.step();assert.deepEqual(f.calls.at(-1),['stopFollow',2]);
  f.s.follow.followingLeader=false;f.s.follow.distance=350;const count=f.calls.length;f.step(2000);assert.equal(f.calls.length,count);
@@ -470,7 +487,7 @@ test('Attack hook toggles cleanly, chat exception never stops healing, stale cal
  f.a.observeHits=(_,fn)=>{callback=fn;return ()=>f.calls.push(['unhook']);};
  f.a.sendAttackAlert=()=>{throw Error('chat unavailable');};
  f.ctrl.start(false,false);f.ctrl.setConfig({...f.ctrl.settings,attackAlert:true});callback(1);
- f.s.group[1].hp=3500;f.step();assert(f.ctrl.running);assert.deepEqual(f.calls,[['cast',1401]]);
+ f.s.group[1].hp=3600;f.step();assert(f.ctrl.running);assert.deepEqual(f.calls,[['cast',1401]]);
  f.ctrl.setConfig({...f.ctrl.settings,attackAlert:false});callback(1);assert.equal(f.ctrl.hitPending,null);f.ctrl.stop();
 });
 test('Real adapter: exact native Follow pair and 30-unit cancellation, valid identity and live actors',()=>{
@@ -523,7 +540,7 @@ test('Oath early STOP cancels, new distinct start can trigger',()=>{
  f.step(5000);assert.deepEqual(f.calls,[]);f.event(oathEvent({stamp:43}));f.step(5000);assert.deepEqual(f.calls,[['cast',49807]]);
 });
 test('Oath waits for current heal and does not issue another heal at due time',()=>{
- const f=oathFake();f.s.group[1].hp=3500;f.ctrl.start(false,false);f.step();assert.deepEqual(f.calls,[['cast',1401]]);
+ const f=oathFake();f.s.group[1].hp=3600;f.ctrl.start(false,false);f.step();assert.deepEqual(f.calls,[['cast',1401]]);
  f.s.cast=8000;f.s.castStart=100;f.event();f.step(5000);assert.equal(f.calls.length,1);
  f.s.cast=0;f.step(3000);assert.deepEqual(f.calls,[['cast',1401],['cast',49807]]);
 });
@@ -533,7 +550,7 @@ test('Oath cancels Follow once, waits for actual stop and blocks all new casts u
  f.event();f.step(5000);assert.deepEqual(f.calls,[['follow',2],['stopFollow',2]]);
  f.step(300);assert.equal(f.calls.length,2);
  Object.assign(f.s.follow,{followingLeader:false,desiredActor:null,locomotion:false});f.step();
- assert.deepEqual(f.calls.at(-1),['cast',49807]);f.event({type:'stop',id:2});f.s.group[1].hp=3500;
+ assert.deepEqual(f.calls.at(-1),['cast',49807]);f.event({type:'stop',id:2});f.s.group[1].hp=3600;
  f.step(100);assert.equal(f.calls.length,3);f.s.cast=20000;f.s.castStart=12;f.step();f.step(10000);assert.equal(f.calls.length,3);
  f.s.cast=0;f.step();f.step(499);assert.equal(f.calls.length,3);f.step(1);assert.deepEqual(f.calls.at(-1),['cast',1401]);
 });
@@ -706,7 +723,7 @@ test('Tank candidate removal and name mismatch invalidate manual selection',()=>
 });
 test('Multiple tanks notice once per session, no healing or Follow interference',()=>{
  const roster={complete:true,tanks:[{id:2,name:'Tank'},{id:3,name:'OtherTank'}]};
- const f=fake(snapshot([person(1,5000),person(2,3500)],{inParty:true,tankRoster:roster}));
+ const f=fake(snapshot([person(1,5000),person(2,3600)],{inParty:true,tankRoster:roster}));
  const notices=[];f.ctrl.adapter.sendPartyAlert=(_,msg)=>{if(!msg.startsWith('===Бот '))notices.push(msg);return true;};
  f.ctrl.start(false,false);f.step();
  assert.deepEqual(notices,['===Не указан основной танк===']);
@@ -805,7 +822,7 @@ test('Startup chat once per session, on joining party, never in dry run or solo'
  const f=fake(snapshot(undefined,{inParty:false}));const messages=[];
  f.a.sendPartyAlert=(_,msg)=>{messages.push(msg);return true;};
  f.ctrl.start(false,false);f.step();assert.deepEqual(messages,[]);
- f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.27 активирован===']);
+ f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.28 активирован===']);
  f.ctrl.stop();f.ctrl.stop();assert.equal(messages.at(-1),'===Бот "Айболит" выключен===');assert.equal(messages.length,2);
  f.ctrl.start(true,false);f.step();assert.equal(messages.length,2);
  f.ctrl.stop();f.ctrl.start(false,false);f.step();assert.equal(messages.length,3);
@@ -1399,7 +1416,7 @@ test('0.1.27 stale ordinary target selection yields to available Silence on anot
  s.group[2].effects=[effect(5081,'silence')];s.skills.cleanse.ready=true;f.step();assert.deepEqual(f.requests.at(-1),['target',3]);s.target=3;f.step();assert.deepEqual(f.requests.at(-1),['cast',1409]);
 });
 test('0.1.27 Major guard never delays emergency Battle Heal after a completed Major',()=>{
- const f=fake(snapshot([person(1,5000),person(2,3500)]));f.ctrl.start(false,false);f.step();
+ const f=fake(snapshot([person(1,5000),person(2,3600)]));f.ctrl.start(false,false);f.step();
  f.s.cast=800;f.s.castStart=100;f.step();f.s.cast=0;f.s.group[1].hp=1900;f.step();
  assert.deepEqual(f.requests,[['cast',1401],['cast',1218]]);
 });

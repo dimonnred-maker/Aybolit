@@ -159,8 +159,7 @@
       const restore = Math.min(deficit(p),p.maxHp*0.30);
       const enoughTime = p.hp - (p.lossRate||0)*time('restore')/1000 > p.maxHp*c.emergency/100;
       if (!urgent(p) && deficit(p)>=p.maxHp*c.restoreDeficit/100 && enoughTime && ready('restore',p) &&
-          restore >= (data('major')?.heal ?? SKILLS.major.heal)*1.25 &&
-          restore/time('restore') >= (data('major')?.heal ?? SKILLS.major.heal)/time('major'))
+          restore > (data('major')?.heal ?? SKILLS.major.heal))
         return action('restore',p,'Выгодное процентное восстановление');
       if (urgent(p) && ready('battle',p)) return action('battle',p,'Критически низкое HP');
       if (ready('major',p)) return action('major',p,'Долечивание до целевого HP');

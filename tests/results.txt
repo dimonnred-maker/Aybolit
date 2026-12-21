@@ -5,6 +5,9 @@ PASS Heals self if most injured
 PASS Major group on two wounded patients
 PASS Mass healing includes bishop and ignores out-of-range members
 PASS Restore advantageous for large HP tank
+PASS 0.1.28 Restore wins with greater total HP even if lower HP per second and less than 25% extra
+PASS 0.1.28 Restore on tank with high estimated Major Heal, and equal heal favors Major
+PASS 0.1.28 Restore still honors sampled deficit, group and emergency priority, and MP
 PASS Restore not preferred if cooling down
 PASS Restore not chosen if projected damage dangerous
 PASS Weighted Balance Life only when safe
@@ -32,7 +35,7 @@ PASS Unconfirmed auto-shot retries only after 5 seconds
 PASS Auto-shot request precedes urgent heal without fixed wait
 PASS Empty shots never block healing; dry run never requests auto-shot
 PASS Current cast defers enabling auto-shot, then new weapon grade selects new ID
-PASS Major at exactly 80%, battle at exactly 40%, major just above 40%
+PASS Major at exactly 80%, battle at exactly 40%, safe Restore just above 40%
 PASS Group at exactly 80% for two, not one, mass beats noncritical singles
 PASS Live distance changes each capture, never uses stale party coordinates
 PASS Unknown, removed, wrong-ID and invalid actors cannot be spatial targets
@@ -186,13 +189,13 @@ PASS 0.1.27 journal stores lossless state deltas, old chunks and full quota fall
 PASS 0.1.27 reinstalls replaced system reader without losing an outstanding Mana Burn result
 PASS 0.1.27 Mana Burn notification survives target change before regular step
 
-187 checks passed
+190 checks passed
 Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.
-PASS actual 0.1.27 payload: SHA-256 and 0.1.26 -> 0.1.27 startup update
+PASS actual 0.1.28 payload: SHA-256 and 0.1.27 -> 0.1.28 startup update
 PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures
 PASS separate settings view, main-screen collapsed diagnostics, static reference, navigation while running, saved settings and safe reload (DOM mock)
 PASS diagnostic history, selection and actual JSON download (DOM mock)
 PASS JavaScript syntax
-8ddf7a992e15cb1f207390192abf6dab31efe162bf8b4a6ed5f8a7f578e9ab44  Aybolit.payload.js
-1b03b939430ec73cb8c77b5931fa7dace001e14c7eb335f898b74b9aef87604e  Aybolit.user.js
-Browser integration attempted with Chrome for Testing 159: BLOCKED by environment (socket() Operation not permitted before any test). Live game test pending.
+14766c688440b82667215b600f530f9033fd38136a1897b0e0aa3efe08f48b2b  Aybolit.payload.js
+cb67a31319e7190fe3f6b6734650fcf397684add2799376682a23b0b3683cf4f  Aybolit.user.js
+Live game test pending; browser integration not rerun.
