@@ -64,7 +64,7 @@
   const NOBLESSE_REQUEST_TTL=60000, NOBLESSE_CONFIRM_TTL=10000;
   const OATH_ID=49807, OATH_DELAY=5000, OATH_STOP_WAIT=1800;
   const ATTACK_MESSAGE='===МЕНЯ БЬЮТ===';
-  const VERSION='0.1.22';
+  const VERSION='0.1.23';
   const START_MESSAGE='===Бот "Айболит" версия '+VERSION+' активирован===';
   const STOP_MESSAGE='===Бот "Айболит" выключен===';
   const ALERT_INTERVAL=10000, ALERT_MAX_AGE=1000, FOLLOW_STOP_TIMEOUT=30000;
@@ -224,23 +224,55 @@
     selectEnemy(s,id) {
       if(s.network.getTargetId()!==id)s.network.session.game.action(id,s.network.deps.render.player.position,false);
     }
-    observeNoblesseRequests(n,notify){
-      const o=n?.ui?.chatSwitch,key='exL2wChannelText',original=o?.[key];
-      if(typeof original!=='function')return null;
-      const own=Object.getOwnPropertyDescriptor(o,key);
+    observeNoblesseRequests(n,notify,diagnostic=()=>{}){
+      const key='exL2wChannelText',routes=['chatSwitch','channelChatWnd'];
+      const hooks=new Map(),received=Object.fromEntries(routes.map(r=>[r,0]));
       let active=true;
-      const wrapper=function(...args){
-        // Preserve the native chat path, including its return and exceptions.
-        const result=original.apply(this,args);
-        if(active)try{
-          const m=args[0];
-          if(m?.kind===4&&m.channel===0&&m.backlog===false&&m.text==='НОБЛ'&&Number.isSafeInteger(m.senderId)&&m.senderId>0)notify(m.senderId);
-        }catch{}
-        return result;
+      const report=(type,data)=>{try{diagnostic(type,data);}catch{}};
+      const restore=h=>{
+        h.active=false;
+        try{if(h.o[key]===h.wrapper){if(h.own)Object.defineProperty(h.o,key,h.own);else delete h.o[key];}}catch{}
       };
-      try{o[key]=wrapper;}catch{return null;}
-      if(o[key]!==wrapper)return null;
-      return ()=>{active=false;if(o[key]===wrapper){if(own)Object.defineProperty(o,key,own);else delete o[key];}};
+      const refresh=()=>{
+        if(!active)return;
+        for(const route of routes){
+          const o=n?.ui?.[route],old=hooks.get(route);
+          if(old&&old.o===o&&o?.[key]===old.wrapper)continue;
+          if(old){restore(old);hooks.delete(route);}
+          const original=o?.[key];
+          if(typeof original!=='function')continue;
+          // UI objects may alias each other; don't wrap the same property twice.
+          if([...hooks.values()].some(h=>h.o===o&&o[key]===h.wrapper))continue;
+          const h={o,own:Object.getOwnPropertyDescriptor(o,key),active:true,wrapper:null};
+          h.wrapper=function(...args){
+            // Copy primitive fields BEFORE native handling: the client can mutate
+            // or consume its message object while rendering/dispatching it.
+            let m=null;
+            if(active&&h.active)try{
+              received[route]++;
+              const raw=args[0];
+              if(raw?.text==='НОБЛ')m={kind:raw.kind,channel:raw.channel,backlog:raw.backlog,senderId:raw.senderId};
+            }catch{}
+            const result=original.apply(this,args);
+            if(m&&active&&h.active)try{
+              const valid=m.kind===4&&m.channel===0&&m.backlog===false&&Number.isSafeInteger(m.senderId)&&m.senderId>0;
+              report('receive',{route,...m,valid});
+              if(valid)notify(m.senderId,route);
+            }catch(e){report('error',{route,stage:'delivery',message:String(e?.message??e).slice(0,200)});}
+            return result;
+          };
+          try{o[key]=h.wrapper;}catch{continue;}
+          if(o[key]!==h.wrapper)continue;
+          hooks.set(route,h);
+        }
+        const paths=[...hooks.keys()].sort().join(',');
+        if(paths!==refresh.last){refresh.last=paths;report('hook',{paths:[...hooks.keys()]});}
+      };
+      const cleanup=()=>{active=false;for(const h of hooks.values())restore(h);hooks.clear();};
+      cleanup.refresh=refresh;
+      cleanup.status=()=>({paths:[...hooks.keys()],received:{...received}});
+      refresh();
+      return cleanup;
     }
     observeSystemMessages(n,notify){
       const o=n?.community,key='readSystemMessage',original=o?.[key];
@@ -535,11 +567,11 @@
       const decision=choose(), f=s.follow;
       const state={
         thresholds:c.config,active:[...c.active],emergencyCare:[...c.emergencyCare],settling:[...c.settling.keys()],blocked:[...c.blocked],
-        group:s.group.map(p=>({id:p.id,name:p.name,hp:p.hp,maxHp:p.maxHp,mp:p.mp,maxMp:p.maxMp,distance:p.distance,dead:p.dead,corpse:!!p.corpse,celestial:p.celestial??null,lossRate:p.lossRate??0,effects:p.effects??null,magicBlocked:!!p.magicBlocked})),
+        group:s.group.map(p=>({id:p.id,name:p.name,hp:p.hp,maxHp:p.maxHp,mp:p.mp,maxMp:p.maxMp,distance:p.distance,dead:p.dead,corpse:!!p.corpse,celestial:p.celestial??null,noblesse:p.noblesse??null,lossRate:p.lossRate??0,effects:p.effects??null,magicBlocked:!!p.magicBlocked})),
         skills:Object.fromEntries(Object.entries(s.skills).map(([k,v])=>[k,{level:v.level,ready:v.ready,cooldown:v.cooldown,mp:v.mp,time:v.time}])),
         resources:{ore:s.ore,holyWater:s.holyWater,potions:s.potions,potionCooldown:s.potionCooldown,shots:s.shots},
         target:s.target,cast:s.cast,phase:c.pending?.phase??null,pending:c.pending?.action?.key??null,potionPending:!!c.potionPending,
-        nativeObserver:!!c.skillCleanup,stateObserver:!!c.stateCleanup,nativeCast:!!c.pending?.nativeStart,visibility:globalThis.document?.visibilityState??null,tickGap:c.tickGap??null,
+        noblesse:c.noblesseDiagnostic(s,t,decision),nativeObserver:!!c.skillCleanup,stateObserver:!!c.stateCleanup,nativeCast:!!c.pending?.nativeStart,visibility:globalThis.document?.visibilityState??null,tickGap:c.tickGap??null,
         decision:decision?{key:decision.key,targetId:decision.targetId,reason:decision.reason,affected:decision.affected}:null,
         follow:f?{leaderId:f.leaderId,distance:f.distance,available:f.leaderAvailable,following:f.followingLeader,otherActor:!!f.desiredActor&&!f.followingLeader,moving:f.locomotion,teleporting:f.teleporting,suspended:!!c.followRun?.suspended}:null,
         raid:c.raid?{boss:s.boss,shieldWanted:!!c.raid.shieldWanted,depleted:c.raid.depleted,lastBurn:finite(c.raid.lastBurn)?c.raid.lastBurn:null,waitingResult:!!c.burnTicket}:null,resurrectionWait:[...c.resWait],mainTank:resolveMainTank(s.tankRoster,c.tankName),oath:s.oath,oathPhase:c.oathCast?.phase??c.oathQueue?.phase??null,status:c.status
@@ -779,32 +811,71 @@
       this.queueWake();
     }
     detachNoblesseHook(){
-      this.noblesseToken=null;this.noblesseQueue.clear();
+      this.noblesseToken=null;for(const id of this.noblesseQueue.keys())this.noblesseRemove(id,'hook-detached');
       try{this.noblesseCleanup?.();}catch{}this.noblesseCleanup=null;
     }
     syncNoblesseHook(){
       this.detachNoblesseHook();
       if(!this.running||this.dry||!this.config.skills.noblesse||!this.adapter.observeNoblesseRequests)return;
       const token={};this.noblesseToken=token;
-      try{this.noblesseCleanup=this.adapter.observeNoblesseRequests(this.network,id=>{
-        if(!this.running||this.dry||this.noblesseToken!==token||id===this.character||this.noblesseQueue.has(id))return;
+      const diag=(type,data)=>{if(this.noblesseToken===token)this.journal.add('noblesse-'+type,data);};
+      try{this.noblesseCleanup=this.adapter.observeNoblesseRequests(this.network,(id,route)=>{
+        const reject=reason=>diag('reject',{id,route,reason});
+        if(!this.running||this.dry||this.noblesseToken!==token)return;
+        if(id===this.character)return reject('self');
+        if(this.noblesseQueue.has(id))return reject('duplicate');
         const s=this.capture();
-        if(!s||s.game!==this.game||s.network!==this.network||s.self.id!==this.character||!s.inParty||!C.alive(s.self))return;
+        if(!s||s.game!==this.game||s.network!==this.network||s.self.id!==this.character)return reject('client-unavailable-or-changed');
+        if(!s.inParty||!C.alive(s.self))return reject('no-party-or-dead-bishop');
         const p=s.group.find(p=>p.id===id&&!p.self);
-        if(!C.alive(p)||p.noblesse===true)return;
+        if(!p)return reject('not-in-party');
+        if(!C.alive(p))return reject('dead-member');
+        if(p.noblesse===true)return reject('already-buffed');
         this.noblesseQueue.set(id,{phase:'queued',until:this.now()+NOBLESSE_REQUEST_TTL});
+        diag('queue',{id,name:p.name,phase:'queued',route,distance:p.distance,effect:p.noblesse??null});
         this.log('Запрос НОБЛ: '+p.name);this.queueWake();
-      });}catch{this.noblesseToken=null;}
+      },diag);}catch(e){diag('error',{stage:'subscription',message:String(e?.message??e).slice(0,200)});this.noblesseToken=null;}
+    }
+    noblesseRemove(id,reason){
+      const q=this.noblesseQueue.get(id);
+      if(!q)return;
+      this.noblesseQueue.delete(id);
+      this.journal.add('noblesse-queue',{id,phase:q.phase,outcome:reason});
     }
     updateNoblesse(s,t){
       for(const [id,q] of this.noblesseQueue){
         const p=s.group.find(p=>p.id===id&&!p.self);
-        if(!s.inParty||!C.alive(p)||t>=q.until||!this.config.skills.noblesse){this.noblesseQueue.delete(id);continue;}
+        if(!s.inParty||!p){this.noblesseRemove(id,'left-party');continue;}
+        if(!C.alive(p)){this.noblesseRemove(id,'dead-member');continue;}
+        if(!this.config.skills.noblesse){this.noblesseRemove(id,'disabled');continue;}
+        if(t>=q.until){this.noblesseRemove(id,q.phase==='confirm'?'effect-timeout':'request-expired');continue;}
         if(p.noblesse!==true)continue;
         if(q.phase==='casting')continue; // wait for correlated completed cast
-        this.noblesseQueue.delete(id);
+        this.noblesseRemove(id,q.phase==='confirm'?'effect-confirmed':'already-buffed');
         if(q.phase==='confirm')this.actionNotice(s,'===Накладываю NOBLESSE BLESSING на '+p.name+'===');
       }
+    }
+    noblesseDiagnostic(s,t,decision){
+      return {
+        observer:this.noblesseCleanup?.status?.()??null,
+        queue:[...this.noblesseQueue].map(([id,q])=>{
+          const p=s.group.find(p=>p.id===id),d=s.skills.noblesse;
+          const blockers=[];
+          if(q.phase==='queued'){
+            if(!d?.level)blockers.push('skill-unknown');
+            if(!d?.ready)blockers.push('cooldown');
+            if(s.self.mp<Math.max(69,d?.mp??0))blockers.push('mp');
+            if(s.ore<5)blockers.push('ore');
+            if(p?.noblesse!==false)blockers.push('effect-unknown-or-present');
+            if(!C.inRange(p,Math.min(400,d?.range??400)))blockers.push('distance-or-life');
+            if(this.blocked.has('noblesse:'+id)||this.blocked.has('target:'+id))blockers.push('backoff');
+            if(decision&&decision.key!=='noblesse')blockers.push('priority:'+decision.key);
+            if(s.cast>0||this.pending)blockers.push('busy');
+            if(!decision&&!blockers.length)blockers.push('waiting-priority-or-state');
+          }
+          return {id,phase:q.phase,remainingMs:finite(q.until)?Math.max(0,Math.ceil(q.until-t)):null,blockers};
+        })
+      };
     }
     noblesseTarget(s,p){
       return s.inParty===true&&p&&!p.self&&p.noblesse===false&&C.inRange(p,Math.min(400,s.skills.noblesse?.range??400));
@@ -1077,7 +1148,7 @@
     }
     fail(action,reason) {
       this.log(reason); const t=this.now();
-      if(action?.key==='noblesse'&&this.noblesseQueue.get(action.targetId)?.phase==='casting')this.noblesseQueue.delete(action.targetId);
+      if(action?.key==='noblesse'&&this.noblesseQueue.get(action.targetId)?.phase==='casting')this.noblesseRemove(action.targetId,'cast-failed');
       if(this.journal.active&&this.pending?.requestedAt!==undefined)this.journal.add('cast-result',{key:action.key,targetId:action.targetId,outcome:'unconfirmed-or-interrupted',elapsedMs:t-this.pending.requestedAt,reason});
       if(this.pending?.phase==='target'&&action?.targetId!=null&&!AUX.has(action.key))this.blocked.set('target:'+action.targetId,t+RETRY_TIMEOUT);this.pending=null; if(action?.type!=='support')this.errors++;
       if (action?.type==='heal'||action?.type==='support') this.blocked.set(action.key+':'+(action.targetId??'*'),t+(action.type==='support'?5000:RETRY_TIMEOUT));
@@ -1110,7 +1181,7 @@
         const id=this.adapter.identity?.();
         if(id && id.game===this.game && id.network===this.network && id.character===this.character){
           // Same character is temporarily unavailable (e.g. loading a new zone).
-          this.pending=null;this.noblesseQueue.clear();this.raid=null;this.burnTicket=null;this.potionPending=null;this.settling.clear();this.loss.clear();this.emergencyCare.clear();this.hitPending=null;this.dotSample=null;this.oathQueue=null;this.oathCast=null;
+          this.pending=null;for(const id of this.noblesseQueue.keys())this.noblesseRemove(id,'zone-loading');this.raid=null;this.burnTicket=null;this.potionPending=null;this.settling.clear();this.loss.clear();this.emergencyCare.clear();this.hitPending=null;this.dotSample=null;this.oathQueue=null;this.oathCast=null;
           if(this.followRun){this.followRun.suspended=true;this.followRun.owned=false;}
           this.clearFollowStop();this.status='Ожидаем загрузку клиента';
           return;
@@ -1119,6 +1190,7 @@
       }
       if(s.game!==this.game || s.network!==this.network || s.self.id!==this.character) { this.stop('Остановлен: клиент или персонаж сменился');return; }
       this.last=s;
+      this.noblesseCleanup?.refresh?.();
       if(!C.alive(s.self)){this.stop('Остановлен: бишоп погиб');return;}
       this.updateLoss(s,t);
       for(const [k,until] of this.blocked)if(t>=until)this.blocked.delete(k);
@@ -1259,7 +1331,7 @@
       if(this.active.size)this.cycleHadCare=true;
       this.pending={phase:'start',action:a,requestedAt:t,until:t+(this.skillCleanup?FAST_START_TIMEOUT:START_TIMEOUT),gaugeBefore:s.castStart,cdBefore:s.skills[a.key].cdStart,baseline:this.baseline(s,a)};
       if(a.key==='celestial'&&this.raid){this.raid.shieldWanted=false;this.raid.shieldSent=t;}
-      if(a.key==='noblesse'){const q=this.noblesseQueue.get(a.targetId);q.phase='casting';q.until=Infinity;}
+      if(a.key==='noblesse'){const q=this.noblesseQueue.get(a.targetId);q.phase='casting';q.until=Infinity;this.journal.add('noblesse-queue',{id:a.targetId,phase:'casting'});}
       this.adapter.cast(s,a.skillId);
       const target=s.group.find(p=>p.id===a.targetId);
       this.log(`${SKILLS[a.key].name}${target?' → '+target.name:' · '+a.reason}`);
@@ -1303,7 +1375,7 @@
       this.effects.complete(q.action,t);
       if(q.action.key==='noblesse'){
         const request=this.noblesseQueue.get(q.action.targetId);
-        if(request?.phase==='casting'){request.phase='confirm';request.until=t+NOBLESSE_CONFIRM_TTL;this.updateNoblesse(s,t);}
+        if(request?.phase==='casting'){request.phase='confirm';request.until=t+NOBLESSE_CONFIRM_TTL;this.journal.add('noblesse-queue',{id:q.action.targetId,phase:'confirm'});this.updateNoblesse(s,t);}
       }
       if(q.action.key==='prayer')this.prayerDue=t+19*60*1000;
       if(q.action.key==='balance')this.balanceUntil=Math.max(this.balanceUntil,t+1500);

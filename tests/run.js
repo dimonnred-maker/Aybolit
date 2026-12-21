@@ -805,7 +805,7 @@ test('Startup chat once per session, on joining party, never in dry run or solo'
  const f=fake(snapshot(undefined,{inParty:false}));const messages=[];
  f.a.sendPartyAlert=(_,msg)=>{messages.push(msg);return true;};
  f.ctrl.start(false,false);f.step();assert.deepEqual(messages,[]);
- f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.22 активирован===']);
+ f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.23 активирован===']);
  f.ctrl.stop();f.ctrl.stop();assert.equal(messages.at(-1),'===Бот "Айболит" выключен===');assert.equal(messages.length,2);
  f.ctrl.start(true,false);f.step();assert.equal(messages.length,2);
  f.ctrl.stop();f.ctrl.start(false,false);f.step();assert.equal(messages.length,3);
@@ -1212,5 +1212,71 @@ test('Noblesse correlated native start, confirmation before completion and no fa
  f.ctrl.start(false,false);f.message();f.step();native({type:'start',skill:1323,targetId:20,duration:800});
  f.row.arrEffects=[{id:1323,level:1}];f.step(100);assert.deepEqual(f.notices(),[]);
  f.step(700);assert.deepEqual(f.notices(),['===Накладываю NOBLESSE BLESSING на Tank===']);f.step();assert.equal(f.notices().length,1);
+});
+// 0.1.23 regressions: native consumption, late UI, cached dispatcher, and diagnostics.
+test('Noblesse captures packet before native mutation (0.1.22 lost this request)',()=>{
+ const f=noblesseFixture();
+ f.sw.exL2wChannelText=m=>{m.text='';m.kind=0;delete m.senderId;return 'native result';};
+ f.ctrl.start(false,false);assert.equal(f.message(),'native result');assert.equal(f.ctrl.noblesseQueue.size,1);
+ f.step();assert.deepEqual(f.requests,[['cast',1323]]);
+});
+test('Noblesse fallback route sees party chat when native dispatcher cached original switch method',()=>{
+ const f=noblesseFixture(),wnd={exL2wChannelText(m){return m.text;}};
+ f.n.ui.channelChatWnd=wnd;
+ f.sw.exL2wChannelText=m=>wnd.exL2wChannelText(m);
+ const cached=f.sw.exL2wChannelText;
+ f.ctrl.start(false,false);
+ const packet={kind:4,channel:0,backlog:false,senderId:20,text:'НОБЛ'};
+ assert.equal(cached(packet),'НОБЛ');assert.equal(f.ctrl.noblesseQueue.size,1);
+ f.message();assert.equal(f.ctrl.noblesseQueue.size,1);
+ f.step();assert.deepEqual(f.requests,[['cast',1323]]);
+ f.ctrl.stop();assert.equal(wnd.exL2wChannelText(packet),'НОБЛ');
+});
+test('Noblesse subscribes after missing chat UI and restores replaced handlers without losing queued request',()=>{
+ const f=noblesseFixture();delete f.n.ui.chatSwitch;
+ f.ctrl.start(false,false);f.step();
+ f.n.ui.chatSwitch=f.sw;f.step();f.message();
+ assert.equal(f.ctrl.noblesseQueue.size,1);
+ const replaced={exL2wChannelText(){return 'new';}},original=replaced.exL2wChannelText;
+ f.n.ui.chatSwitch=replaced;
+ f.step();assert.deepEqual(f.requests,[['cast',1323]]);
+ assert.equal(f.sw.exL2wChannelText,f.original);
+ assert.notEqual(replaced.exL2wChannelText,original);
+ f.ctrl.stop();assert.equal(replaced.exL2wChannelText,original);
+});
+test('Noblesse does not accept a wrong channel or stale backlog through fallback, nor record ordinary chat text',()=>{
+ const f=noblesseFixture(),wnd={exL2wChannelText(){return 42;}};
+ f.n.ui.channelChatWnd=wnd;
+ f.ctrl.journal=new (require('../client.js').Journal)(journalStore());
+ f.ctrl.setConfig({...conf,diagnosticLog:true});f.ctrl.start(false,false);
+ for(const extra of [{kind:5},{backlog:true},{channel:1},{text:'private ordinary message'}]){
+   assert.equal(wnd.exL2wChannelText({kind:4,channel:0,backlog:false,senderId:20,text:'НОБЛ',...extra}),42);
+ }
+ assert.equal(f.ctrl.noblesseQueue.size,0);
+ f.step();f.ctrl.stop();
+ const events=f.ctrl.journal.export().events;
+ assert.equal(events.filter(e=>e.type==='noblesse-receive'&&!e.valid).length,3);
+ assert(!JSON.stringify(events).includes('private ordinary message'));
+});
+test('Noblesse journal records hook, exact command, rejects, queue blockers and confirmation',()=>{
+ const f=noblesseFixture();
+ f.ctrl.journal=new (require('../client.js').Journal)(journalStore());
+ f.ctrl.setConfig({...conf,diagnosticLog:true});f.ctrl.start(false,false);
+ f.message({senderId:999});f.actor.position.x=401;
+ f.message();f.message();f.step(1000);
+ f.actor.position.x=100;f.step(1000);
+ f.g.manGUI.gauges.set(0,{startedAt:2000,remaining:800});f.step(100);
+ f.g.manGUI.gauges.clear();f.step(800);
+ f.row.arrEffects=[{id:1323}];f.step();f.ctrl.stop();
+ const events=f.ctrl.journal.export().events;
+ assert(events.some(e=>e.type==='noblesse-hook'&&e.paths.includes('chatSwitch')));
+ assert(events.some(e=>e.type==='noblesse-receive'&&e.valid));
+ assert(events.some(e=>e.type==='noblesse-reject'&&e.reason==='not-in-party'));
+ assert(events.some(e=>e.type==='noblesse-reject'&&e.reason==='duplicate'));
+ assert(events.some(e=>e.type==='state'&&e.noblesse.queue.some(q=>q.blockers.includes('distance-or-life'))));
+ assert(events.some(e=>e.type==='noblesse-queue'&&e.phase==='casting'));
+ assert(events.some(e=>e.type==='noblesse-queue'&&e.phase==='confirm'));
+ assert(events.some(e=>e.type==='noblesse-queue'&&e.outcome==='effect-confirmed'));
+ assert.deepEqual(f.notices(),['===Накладываю NOBLESSE BLESSING на Tank===']);
 });
 console.log(`\n${passed} checks passed`);
