@@ -633,7 +633,7 @@ test('Diagnostic journal opt-in, complete session, chunks, reload, immutable sna
  f.ctrl.setConfig({...conf,diagnosticLog:true});f.ctrl.start(false,false);f.step();f.s.group[1].hp=4900;f.step(1000);f.ctrl.stop();assert.equal(f.ctrl.journal.export().events.filter(e=>e.type==='state').length,2);
 });
 const journalStore=(max=Infinity)=>{
- const m=new Map();return {m,get length(){return m.size;},key:i=>[...m.keys()][i],getItem:k=>m.get(k)??null,removeItem:k=>m.delete(k),setItem(k,v){const size=[...m].reduce((n,[key,val])=>n+(key===k?0:key.length+val.length),0)+k.length+v.length;if(size>max)throw new Error('quota');m.set(k,v);}};
+ const m=new Map();return {m,max,get length(){return m.size;},key:i=>[...m.keys()][i],getItem:k=>m.get(k)??null,removeItem:k=>m.delete(k),setItem(k,v){const size=[...m].reduce((n,[key,val])=>n+(key===k?0:key.length+val.length),0)+k.length+v.length;if(size>this.max)throw new Error('quota');m.set(k,v);}};
 };
 test('Journal archive retains newest ten sessions, selects earlier session, reloads, removes only eleventh',()=>{
  const {Journal}=require('../client.js'),st=journalStore();let j=new Journal(st);
@@ -662,6 +662,39 @@ test('Journal quota fallback preserves complete prior sessions in memory and exp
  for(let i=1;i<=11;i++){j.start(conf,1,false,false);j.add('long',{i,body:'x'.repeat(5000)});j.end('off');}
  assert.equal(j.list().length,10);assert.equal(j.export('1'),null);
  for(const row of j.list()){const log=j.export(row.id);assert.equal(log.events[1].i,row.sequence);assert.equal(log.events.at(-1).reason,'off');assert.equal(log.storageError,true);}
+});
+test('Quota at shutdown evicts only oldest necessary archive and persists complete new session',()=>{
+ const {Journal}=require('../client.js'),st=journalStore(),j=new Journal(st);
+ st.setItem('unrelated-game-setting','keep');
+ for(let i=1;i<=3;i++){j.start(conf,1,false,false);j.add('test',{i,body:'x'.repeat(2000)});j.end('off');}
+ j.start(conf,1,false,false);
+ const size=()=>[...st.m].reduce((n,[k,v])=>n+k.length+v.length,0);
+ st.max=size()+300;
+ j.add('test',{i:4,body:'z'.repeat(1500)});j.flush();
+ assert.equal(j.storageErrorReason,'quota');assert.equal(new Journal(st).export('1').events[1].i,1);
+ j.end('off');assert.equal(j.storageError,false);
+ const restored=new Journal(st);assert.deepEqual(restored.list().map(x=>x.sequence),[4,3,2]);
+ assert.deepEqual(restored.export('4').events,j.export().events);
+ assert.equal(restored.export('4').storageError,false);
+ assert.equal(restored.export('4').events.at(-1).reason,'off');
+ assert.equal(st.getItem('unrelated-game-setting'),'keep');
+ restored.clear();assert.deepEqual([...st.m],[['unrelated-game-setting','keep']]);
+});
+test('Full ten-session archive retains oldest until new session ends',()=>{
+ const {Journal}=require('../client.js'),st=journalStore(),j=new Journal(st);
+ for(let i=1;i<=10;i++){j.start(conf,1,false,false);j.add('test',{i});j.end('off');}
+ j.start(conf,1,false,false);assert.equal(j.export('1').events[1].i,1);
+ j.add('test',{i:11});j.end('off');
+ assert.deepEqual(new Journal(st).list().map(x=>x.sequence),[11,10,9,8,7,6,5,4,3,2]);
+});
+test('Oversized new session rolls back evictions and keeps previous logs on reload',()=>{
+ const {Journal}=require('../client.js'),st=journalStore(),j=new Journal(st);
+ for(let i=1;i<=2;i++){j.start(conf,1,false,false);j.add('test',{i,body:'x'.repeat(1000)});j.end('off');}
+ j.start(conf,1,false,false);st.max=[...st.m].reduce((n,[k,v])=>n+k.length+v.length,0)+300;
+ j.add('large',{body:'q'.repeat(st.max*2)});j.end('off');
+ assert.equal(j.storageErrorReason,'quota');assert.equal(j.export().events.at(-1).reason,'off');
+ const restored=new Journal(st);for(let i=1;i<=2;i++)assert.equal(restored.export(String(i)).events[1].i,i);
+ assert.equal(j.export().events[1].body.length,st.max*2);
 });
 test('Controller restart with logging off preserves archive; toggle within run resumes same session',()=>{
  const {Journal}=require('../client.js'),st=journalStore(),f=fake(snapshot(),{...conf,diagnosticLog:true});f.ctrl.journal=new Journal(st);
@@ -822,7 +855,7 @@ test('Startup chat once per session, on joining party, never in dry run or solo'
  const f=fake(snapshot(undefined,{inParty:false}));const messages=[];
  f.a.sendPartyAlert=(_,msg)=>{messages.push(msg);return true;};
  f.ctrl.start(false,false);f.step();assert.deepEqual(messages,[]);
- f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.35 активирован===']);
+ f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.36 активирован===']);
  f.ctrl.stop();f.ctrl.stop();assert.equal(messages.at(-1),'===Бот "Айболит" выключен===');assert.equal(messages.length,2);
  f.ctrl.start(true,false);f.step();assert.equal(messages.length,2);
  f.ctrl.stop();f.ctrl.start(false,false);f.step();assert.equal(messages.length,3);

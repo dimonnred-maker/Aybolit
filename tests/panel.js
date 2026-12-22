@@ -175,3 +175,12 @@ const selector=shadow.getElementById('logSession');assert.equal(selector.childre
 selector.value='2';shadow.getElementById('downloadLog').fire('click');
 assert(downloaded);downloaded.text().then(text=>{const data=JSON.parse(text);assert.equal(data.events[1].i,2);assert.equal(data.sequence,2);console.log('PASS diagnostic history, selection and actual JSON download (DOM mock)');}).catch(e=>{console.error(e);process.exitCode=1;});
 shadow.getElementById('clearLog').fire('click');assert.equal(selector.children.length,0);assert.equal(journal.list().length,0);
+
+journal.start(Core.DEFAULTS,1,false,false);journal.end('off');
+const savedSettings=memory.get('bishop-helper-v01-settings');
+shadow.getElementById('openSettings').fire('click');
+assert.match(shadow.html,/id="settingsView"[\s\S]*id="clearLogsSettings">Очистить логи/);
+context.confirm=()=>false;shadow.getElementById('clearLogsSettings').fire('click');assert.equal(journal.list().length,1);
+context.confirm=()=>true;shadow.getElementById('clearLogsSettings').fire('click');assert.equal(journal.list().length,0);
+assert.equal(memory.get('bishop-helper-v01-settings'),savedSettings);
+console.log('PASS settings clear logs with confirmation preserves preferences');

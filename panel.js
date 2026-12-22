@@ -33,7 +33,7 @@
     .actions{display:flex;margin:9px 0}.actions button{width:100%}.actions button{border-radius:7px;padding:8px 6px;font-weight:750;border:1px solid #51685b;background:#2c3b32}.actions .start{background:#70d69b;border-color:#70d69b;color:#10271b}.actions .stop{background:#a54141;border-color:#b85757;color:#fff}
     .quiet{color:#9eaea3;font-size:11px}
     details{border-top:1px solid #324339;margin-top:10px;padding-top:8px}summary{cursor:pointer;color:#cce0d1;font-weight:650;user-select:none}.settings{padding-top:7px;display:grid;gap:6px}.setting{display:flex;justify-content:space-between;align-items:center;gap:7px;min-height:25px;font-size:11px}.setting input[type=number]{width:48px;min-width:0;flex:none;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px;text-align:right}.setting input[type=checkbox]{accent-color:#70d69b;width:15px;height:15px;margin:0;flex:none}.setting small{color:#9aac9f}.setting .label{flex:1;min-width:0;overflow-wrap:anywhere}.setting.range{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:4px;justify-items:stretch}.setting.range .label{grid-column:1/-1}.setting.range input[type=number]{width:100%;text-align:center}.setting.range .quiet{text-align:center}.setting.tank{display:grid;grid-template-columns:minmax(0,1fr);gap:4px}.setting.tank input{width:100%;min-width:0;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px}.settings{grid-template-columns:minmax(0,1fr)}.reset{max-width:100%;white-space:normal;overflow-wrap:anywhere;font-size:11px;background:#223229;border:1px solid #43584a;border-radius:5px;padding:6px}.log-select{width:100%;min-width:0;margin:6px 0;padding:4px;background:#1a251e;color:#eef6ee;border:1px solid #486052;border-radius:4px;font-size:11px}.foot{font-size:10px;color:#9bad9f;margin-top:8px}.check{display:flex;align-items:center;gap:6px;font-size:11px;color:#b8c9bc}.check input{accent-color:#70d69b;margin:0;flex:none}.warning{color:#e3ba76}
-    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.35 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
+    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.36 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
     <div class="body" id="body"><div class="status"><span class="dot" id="dot"></span><span id="status">Ожидаем клиент</span></div>
     <div class="actions"><button class="start" id="toggle">Включить</button></div>
     <div class="warning quiet" id="shotWarning" style="margin-top:5px" hidden></div>
@@ -42,7 +42,7 @@
     <p class="resource-name"><strong>Ресурсы</strong></p><ul class="resource-name"><li>Превосходное зелье маны</li><li>Spirit Ore</li><li>Blessed Spiritshot</li><li>Einhasad's Holy Water</li></ul>
     <div class="req">Мин. уровень: 40 · навыки по мере изучения</div>
     </div></details>
-    <details id="diagnostics"><summary>Диагностика</summary><div id="diagnosticSettings" class="settings"></div><label class="quiet" for="logSession">Последние 10 сессий</label><select class="log-select" id="logSession" aria-label="Выбрать сессию диагностики"></select><button class="reset" id="downloadLog">Скачать JSON сессии</button> <button class="reset" id="clearLog">Очистить архив</button><div class="quiet" id="logStatus"></div></details>
+    <details id="diagnostics"><summary>Диагностика</summary><div id="diagnosticSettings" class="settings"></div><label class="quiet" for="logSession">Последние 10 сессий (+ текущая)</label><select class="log-select" id="logSession" aria-label="Выбрать сессию диагностики"></select><button class="reset" id="downloadLog">Скачать JSON сессии</button> <button class="reset" id="clearLog">Очистить логи</button><div class="quiet" id="logStatus"></div></details>
     <button class="nav" id="openSettings">Настройки</button></div>
     <div class="view" id="settingsView" hidden>
       <button class="nav" id="backMain">← Назад</button>
@@ -50,6 +50,7 @@
       <details id="generalSettings"><summary>Общие настройки</summary>
         <div id="general" class="settings"><label class="check"><input type="checkbox" id="dry">Тест без игровых команд</label></div>
       </details>
+      <button class="reset settings-reset" id="clearLogsSettings">Очистить логи</button>
       <button class="reset settings-reset" id="reset">Вернуть стандартные настройки</button>
     </div>
     <div class="foot warning" id="visibility" hidden></div></div></div>`;
@@ -117,9 +118,9 @@
         option.value=meta.id;option.title=meta.startedAt;selector.append(option);
       }
       selector.value=selected!==previousLatest&&logEntries.some(x=>x.id===selected)?selected:logLatest??'';
-      selector.disabled=!logEntries.length;$('downloadLog').disabled=!logEntries.length;$('clearLog').disabled=!logEntries.length;
+      selector.disabled=!logEntries.length;$('downloadLog').disabled=!logEntries.length;$('clearLog').disabled=!logEntries.length;$('clearLogsSettings').disabled=!logEntries.length;
     }
-    $('logStatus').textContent=journal.storageError||logEntries.some(x=>x.storageError)?((journal.storageErrorReason==='quota'||logEntries.some(x=>x.storageErrorReason==='quota'))?'Лимит хранилища исчерпан. ':'Хранилище недоступно. ')+'Часть архива только в памяти. Скачайте до перезагрузки.':`Сохранено: ${logEntries.length} из 10`;
+    $('logStatus').textContent=journal.storageError||logEntries.some(x=>x.storageError)?((journal.storageErrorReason==='quota'||logEntries.some(x=>x.storageErrorReason==='quota'))?'Лимит хранилища исчерпан. ':'Хранилище недоступно. ')+'Часть архива только в памяти. Скачайте до перезагрузки.':`Сохранено: ${logEntries.filter(x=>!x.recording).length} из 10${logEntries.some(x=>x.recording)?" · запись":""}`;
   }
   $('diagnostics').addEventListener('toggle',()=>{if($('diagnostics').open)refreshLogs(true);});
   $('downloadLog').addEventListener('click',()=>{
@@ -127,19 +128,21 @@
     const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
     const a=el('a');a.href=url;a.download='Aybolit-session-'+data.startedAt.replace(/[:.]/g,'-')+(data.sequence?'-'+data.sequence:'')+'.json';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
   });
-  $('clearLog').addEventListener('click',()=>{
+  function clearLogs(){
     if(!window.confirm('Удалить все сохранённые диагностические сессии?'))return;
     controller.journal.clear();
     if(controller.running&&settings.diagnosticLog)controller.journal.start(settings,controller.character,controller.dry,true);
     refreshLogs(true);
-  });
+  }
+  $('clearLog').addEventListener('click',clearLogs);
+  $('clearLogsSettings').addEventListener('click',clearLogs);
   const flushJournal=()=>{if(controller.journal?.active)controller.journal.end('pagehide');};
   window.addEventListener('pagehide',flushJournal);
   function syncFields(){for(const {k,input,kind} of controls){if(kind==='number')input.value=settings[k];else input.checked=kind==='skill'?settings.skills[k]:settings[k];}}
   function showSettings(open){
     $('mainView').hidden=open;$('settingsView').hidden=!open;
     $('healingSettings').open=false;$('generalSettings').open=false;$('diagnostics').open=false;
-    if(open)$('reference').open=false;
+    if(open){$('reference').open=false;refreshLogs(true);}
   }
   $('openSettings').addEventListener('click',()=>showSettings(true));
   $('backMain').addEventListener('click',()=>showSettings(false));

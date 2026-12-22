@@ -80,7 +80,7 @@
   const NOBLESSE_REQUEST_TTL=60000, NOBLESSE_CONFIRM_TTL=10000;
   const OATH_ID=49807, OATH_DELAY=5000, OATH_STOP_WAIT=1800;
   const ATTACK_MESSAGE='===МЕНЯ БЬЮТ===';
-  const VERSION='0.1.35';
+  const VERSION='0.1.36';
   const START_MESSAGE='===Бот "Айболит" версия '+VERSION+' активирован===';
   const STOP_MESSAGE='===Бот "Айболит" выключен===';
   const ALERT_INTERVAL=10000, ALERT_MAX_AGE=1000, FOLLOW_STOP_TIMEOUT=30000;
@@ -687,7 +687,7 @@
       this.detach();this.sequence=Math.max(this.sequence,...this.list().map(x=>x.sequence??0))+1;
       this.id=String(this.sequence);this.active=true;this.lastSample=-Infinity;this.lastFingerprint=null;this.lastStateAt=-Infinity;
       this.data={schema:1,version:VERSION,sequence:this.sequence,character,dry,startedAt:new Date().toISOString(),partial,endedAt:null,events:[]};
-      this.add('start',{settings});this.prune();this.flush();this.revision++;
+      this.add('start',{settings});this.flush();this.revision++;
     }
     resume(settings,character,dry){
       if(!this.data||this.data.character!==character){this.start(settings,character,dry,true);return;}
@@ -717,10 +717,60 @@
         try{const meta=this.readMeta(this.id);if(meta)this.store.setItem(this.sessionKey(this.id),JSON.stringify({...meta,storageError:true,storageErrorReason:this.storageErrorReason}));}catch{}
       }finally{this.flushMs=nowDefault()-started;this.flushDue=false;}
     }
+    recoverQuota(){
+      // Only evict archived sessions at the end of recording, never inside a healing tick.
+      const st=this.store;if(!st||this.storageErrorReason!=='quota')return;
+      const key=this.sessionKey(this.id),snapshot=id=>{
+        const prefix=this.sessionKey(id),items=[];
+        for(let i=0;i<st.length;i++){const k=st.key(i);if(k===prefix||k?.startsWith(prefix+':'))items.push([k,st.getItem(k)]);}
+        return items;
+      };
+      const quota=e=>e?.name==='QuotaExceededError'||/quota/i.test(String(e?.message??''));
+      let original;const evicted=[];
+      try{original=snapshot(this.id);}catch(e){this.storageFailed(e);return;}
+      const candidates=this.list().filter(m=>m.id!==this.id).reverse();
+      let next=0;
+      const write=(k,v)=>{
+        for(;;){
+          try{st.setItem(k,v);return;}catch(e){
+            if(!quota(e))throw e;
+            let victim,items;
+            while(next<candidates.length){
+              victim=candidates[next++];items=snapshot(victim.id);
+              if(items.length)break;
+            }
+            if(!items?.length)throw e;
+            evicted.push({id:victim.id,items});
+            for(const [oldKey] of items)st.removeItem(oldKey);
+          }
+        }
+      };
+      try{
+        const entries=this.data.events;
+        const clean={...this.data};delete clean.storageErrorReason;
+        for(let i=0;i<entries.length;i+=64){
+          const chunk=appendJournalChunk(null,entries.slice(i,i+64),i);
+          write(key+':'+Math.floor(i/64),'{"v":1,"events":['+chunk.encoded.join(',')+']}');
+        }
+        write(key,JSON.stringify(this.meta(clean)));
+        for(const {id} of evicted)this.archive.delete(id);
+        delete this.data.storageErrorReason;this.storageError=false;this.storageErrorReason=null;
+        this.persisted=entries.length;this.encodedChunk=null;
+      }catch(e){
+        // If even an empty archive cannot fit this session, restore the previous
+        // sessions and keep the new complete journal available in memory.
+        try{
+          for(const [k] of snapshot(this.id))st.removeItem(k);
+          for(const {items} of evicted)for(const [k,v] of items)st.setItem(k,v);
+          for(const [k,v] of original)st.setItem(k,v);
+        }catch(restoreError){this.storageFailed(restoreError);return;}
+        this.storageFailed(e);
+      }finally{this.revision++;}
+    }
     end(reason){
       if(!this.active)return;
       if(reason==='recording-disabled')this.data.partial=true;
-      this.add('end',{reason});this.data.endedAt=new Date().toISOString();this.active=false;this.flush();this.revision++;
+      this.add('end',{reason});this.data.endedAt=new Date().toISOString();this.active=false;this.flush();if(this.storageErrorReason==='quota')this.recoverQuota();this.prune();this.revision++;
     }
     snapshot(s,c,t,choose){
       if(!this.active||t-this.lastSample<1000)return;
