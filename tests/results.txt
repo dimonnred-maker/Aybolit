@@ -193,14 +193,24 @@ PASS 0.1.27 Major guard never delays emergency Battle Heal after a completed Maj
 PASS 0.1.27 journal stores lossless state deltas, old chunks and full quota fallback
 PASS 0.1.27 reinstalls replaced system reader without losing an outstanding Mana Burn result
 PASS 0.1.27 Mana Burn notification survives target change before regular step
+PASS Zaken: default-off Might; Mana Burn excluded even if Might is off or unavailable
+PASS Zaken: enemy selection, confirmation and repeated native casts without overlap or mana notices
+PASS Zaken: celestial is first when ready, Might works independently with no burn result hook
+PASS Zaken: no tank leader combat triggers Might, ordinary bosses retain Mana Burn, adds never get Might
+PASS Zaken: ordinary healing and Cleanse take precedence over attack during target selection
+PASS Zaken: range and MP from current skill, invalidated target on switch, no stale attack
+PASS Zaken: manually cast Mana Burn does not trigger automated burn notices; previous boss can switch to Zaken with Might disabled
+PASS Zaken: real adapter reads skill level, MP, range, cooldown and dispatches native selection/cast to exact NPC
+PASS Zaken: resurrection and Prayer retain priority; disabled attack creates no new request
 
-195 checks passed
+204 checks passed
 Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.
-PASS actual 0.1.29 payload: SHA-256 and 0.1.28 -> 0.1.29 startup update
+PASS actual 0.1.30 payload: SHA-256 and 0.1.29 -> 0.1.30 startup update
 PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures
 PASS separate settings view, main-screen collapsed diagnostics, static reference, navigation while running, saved settings and safe reload (DOM mock)
 PASS diagnostic history, selection and actual JSON download (DOM mock)
 PASS JavaScript syntax
-e451b2247a5475d55a774866f67c75ce26638eb9ef4b6f50277dda151fb7b58e  Aybolit.payload.js
-5c0b0fe5b81754840d57e285ad80315a3c324092927dc52f690d71a1ff277698  Aybolit.user.js
-Live game test pending; browser integration not rerun.
+d341ec6ae43cc1d3e06369a3b0fd3c260ddab4116c51b8cd80bb49be7a09e2f1  Aybolit.payload.js
+b0bac2c05bb2952cfacf94cc6406006eda346b08a92cc96230ce31b07984ff75  Aybolit.user.js
+Chrome integration attempted: blocked by environment socket() Operation not permitted before any page loaded.
+Live Zaken raid test pending.

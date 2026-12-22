@@ -58,14 +58,16 @@
     return Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
   }
   const MANA_BURN_INTERVAL=10000, BURN_RETRY_GRACE=650, BURN_RESULT_WINDOW=3000, MAJOR_REPEAT_GUARD=250;
+  const ZAKEN_ID=29022;
   const RAID_IDS=new Set([29001,29006,29014,29019,29066,29067,29068,29020,29025,29022,29028,29045,29046,29047,29054,29095,22215,22216,22217]);
-  const AUX=new Set(['celestial','manaBurn','resurrection','massResurrection','noblesse']);
+  const ENEMY_SKILLS=new Set(['manaBurn','mightOfHeaven']);
+  const AUX=new Set(['celestial',...ENEMY_SKILLS,'resurrection','massResurrection','noblesse']);
   const RES=new Set(['resurrection','massResurrection']);
   const bossValid=(a,strings)=>!!a&&a.isRemoved===false&&a.isDead===false&&a.isAttackable===true&&a.npcId>0&&(RAID_IDS.has(a.npcId)||strings?.npcTitles?.[a.npcId]==='Raid Boss');
   const NOBLESSE_REQUEST_TTL=60000, NOBLESSE_CONFIRM_TTL=10000;
   const OATH_ID=49807, OATH_DELAY=5000, OATH_STOP_WAIT=1800;
   const ATTACK_MESSAGE='===МЕНЯ БЬЮТ===';
-  const VERSION='0.1.29';
+  const VERSION='0.1.30';
   const START_MESSAGE='===Бот "Айболит" версия '+VERSION+' активирован===';
   const STOP_MESSAGE='===Бот "Айболит" выключен===';
   const ALERT_INTERVAL=10000, ALERT_MAX_AGE=1000, FOLLOW_STOP_TIMEOUT=30000;
@@ -680,7 +682,7 @@
         decision:decision?{key:decision.key,targetId:decision.targetId,reason:decision.reason,affected:decision.affected}:null,
         follow:f?{leaderId:f.leaderId,distance:f.distance,available:f.leaderAvailable,following:f.followingLeader,otherActor:!!f.desiredActor&&!f.followingLeader,moving:f.locomotion,teleporting:f.teleporting,suspended:!!c.followRun?.suspended}:null,
         silence:c.silenceDiagnostic(s,t,decision),majorGuardMs:Math.max(0,c.majorReadyAt-t),
-        raid:c.raid?{boss:s.boss,shieldWanted:!!c.raid.shieldWanted,depleted:c.raid.depleted,lastBurn:finite(c.raid.lastBurn)?c.raid.lastBurn:null,waitingResult:c.burnWaiting(t),burnBlockers:c.burnBlockers(s,t,decision)}:null,resurrectionWait:[...c.resWait],mainTank:resolveMainTank(s.tankRoster,c.tankName),oath:s.oath,oathPhase:c.oathCast?.phase??c.oathQueue?.phase??null,status:c.status
+        raid:c.raid?{boss:s.boss,shieldWanted:!!c.raid.shieldWanted,depleted:c.raid.depleted,lastBurn:finite(c.raid.lastBurn)?c.raid.lastBurn:null,waitingResult:c.burnWaiting(t),burnBlockers:c.burnBlockers(s,t,decision),mightBlockers:c.mightBlockers(s,decision)}:null,resurrectionWait:[...c.resWait],mainTank:resolveMainTank(s.tankRoster,c.tankName),oath:s.oath,oathPhase:c.oathCast?.phase??c.oathQueue?.phase??null,status:c.status
       };
       const fingerprint=JSON.stringify({...state,tickGap:undefined});
       if(fingerprint!==this.lastFingerprint||t-this.lastStateAt>=15000){this.lastFingerprint=fingerprint;this.lastStateAt=t;this.add('state',{t,...state});}
@@ -903,7 +905,7 @@
       if(!this.skillCleanup)this.skillToken=null;
     }
     trackBurnStart(e,t,matched){
-      const r=this.config.skills.manaBurn&&this.raid?.bossId===e.targetId?this.raid:null;
+      const r=this.config.skills.manaBurn&&this.raid?.bossId===e.targetId&&this.raid.npcId!==ZAKEN_ID?this.raid:null;
       if(r){
         r.lastBurn=t;r.started=true;
         // A delayed but real cast invalidates the earlier lack-of-start backoff.
@@ -944,7 +946,7 @@
       });}catch{}
     }
     onAggro(e){
-      if(!this.config.skills.celestial&&!this.config.skills.manaBurn)return;
+      if(!this.config.skills.celestial&&!this.config.skills.manaBurn&&!this.config.skills.mightOfHeaven)return;
       const s=this.adapter.capture(this.tankName,e.targetId);
       const choice=resolveMainTank(s?.tankRoster,this.tankName);
       const tank=supportTarget(choice);
@@ -1084,6 +1086,7 @@
     burnBlockers(s,t,decision){
       const r=this.raid,k=s.skills.manaBurn,why=[];
       if(!r)return ['no-raid'];
+      if(r.npcId===ZAKEN_ID||s.boss?.npcId===ZAKEN_ID)return ['zaken-excluded'];
       if(!this.config.skills.manaBurn)why.push('disabled');
       if(!this.burnCleanup)why.push('result-hook-unavailable');
       if(!k?.level||!k.ready)why.push('not-ready');
@@ -1093,6 +1096,21 @@
       if(this.burnWaiting(t))why.push('waiting-result');
       if(r.depleted&&t-r.lastBurn<MANA_BURN_INTERVAL)why.push('maintenance-interval');
       if(decision&&decision.key!=='manaBurn')why.push('priority:'+decision.key);
+      if(this.active.size||this.settling.size)why.push('healing-cycle');
+      if(s.cast>0||this.pending)why.push('cast-or-selection');
+      if(s.self.magicBlocked||this.effects.for(s.self).some(e=>['silence','doom','fear','paralysis'].includes(e.category)))why.push('magic-blocked');
+      return why;
+    }
+    mightBlockers(s,decision){
+      const r=this.raid,k=s.skills.mightOfHeaven,why=[];
+      if(!r||r.npcId!==ZAKEN_ID)return ['not-zaken'];
+      if(!this.config.skills.mightOfHeaven)why.push('disabled');
+      if(!k?.level||!k.ready)why.push('not-ready');
+      if(s.self.mp<(k?.mp??0))why.push('mp');
+      if(s.boss?.id!==r.bossId||s.boss?.npcId!==ZAKEN_ID||!finite(s.boss.distance)||s.boss.distance>(k?.range??SKILLS.mightOfHeaven.range))why.push('target-or-range');
+      if(this.blocked.has('mightOfHeaven:'+r.bossId)||this.blocked.has('target:'+r.bossId))why.push('backoff');
+      if(!C.alive(s.group.find(p=>p.id===r.tankId)))why.push('support-target-not-alive');
+      if(decision&&decision.key!=='mightOfHeaven')why.push('priority:'+decision.key);
       if(this.active.size||this.settling.size)why.push('healing-cycle');
       if(s.cast>0||this.pending)why.push('cast-or-selection');
       if(s.self.magicBlocked||this.effects.for(s.self).some(e=>['silence','doom','fear','paralysis'].includes(e.category)))why.push('magic-blocked');
@@ -1145,14 +1163,19 @@
           if(q.phase==='queued'&&t<q.until&&ready('noblesse',id)&&this.noblesseTarget(s,p))return action('noblesse',id);
         }
       }
-      if(r&&s.boss?.id===r.bossId&&C.alive(tank)){
-        if(this.burnCleanup&&ready('manaBurn',r.bossId)&&!this.burnWaiting(t)&&finite(s.boss.distance)&&s.boss.distance<=range('manaBurn')&&(!r.depleted||t-r.lastBurn>=MANA_BURN_INTERVAL))return action('manaBurn',r.bossId);
+      if(r&&s.boss?.id===r.bossId&&s.boss.npcId===r.npcId&&C.alive(tank)){
+        // Zaken has a dedicated damage skill. Never fall back to Mana Burn,
+        // even with the new skill disabled, unknown or temporarily unavailable.
+        if(r.npcId===ZAKEN_ID){
+          if(s.skills.mightOfHeaven?.level>0&&ready('mightOfHeaven',r.bossId)&&finite(s.boss.distance)&&s.boss.distance<=range('mightOfHeaven'))return action('mightOfHeaven',r.bossId);
+        }else if(this.burnCleanup&&ready('manaBurn',r.bossId)&&!this.burnWaiting(t)&&finite(s.boss.distance)&&s.boss.distance<=range('manaBurn')&&(!r.depleted||t-r.lastBurn>=MANA_BURN_INTERVAL))return action('manaBurn',r.bossId);
       }
       return normal;
     }
-    selectAction(s,a){if(a.key==='manaBurn')this.adapter.selectEnemy(s,a.targetId);else this.adapter.select(s,a.targetId);}
+    selectAction(s,a){if(ENEMY_SKILLS.has(a.key))this.adapter.selectEnemy(s,a.targetId);else this.adapter.select(s,a.targetId);}
     validTarget(s,a){
-      if(a.key==='manaBurn')return s.boss?.id===a.targetId&&finite(s.boss.distance)&&s.boss.distance<=(s.skills.manaBurn?.range??900);
+      if(ENEMY_SKILLS.has(a.key))return s.boss?.id===a.targetId&&this.raid?.bossId===a.targetId&&s.boss.npcId===this.raid.npcId&&
+        (a.key==='mightOfHeaven'?s.boss.npcId===ZAKEN_ID:s.boss.npcId!==ZAKEN_ID)&&finite(s.boss.distance)&&s.boss.distance<=(s.skills[a.key]?.range??SKILLS[a.key].range);
       const p=s.group.find(p=>p.id===a.targetId);
       if(a.key==='noblesse')return this.noblesseQueue.get(a.targetId)?.phase==='queued'&&this.noblesseTarget(s,p);
       if(a.key==='resurrection')return p?.corpse===true&&p.hp===0&&finite(p.distance)&&p.distance<=(s.skills.resurrection?.range??400);

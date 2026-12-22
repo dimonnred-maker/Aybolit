@@ -822,7 +822,7 @@ test('Startup chat once per session, on joining party, never in dry run or solo'
  const f=fake(snapshot(undefined,{inParty:false}));const messages=[];
  f.a.sendPartyAlert=(_,msg)=>{messages.push(msg);return true;};
  f.ctrl.start(false,false);f.step();assert.deepEqual(messages,[]);
- f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.29 активирован===']);
+ f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.30 активирован===']);
  f.ctrl.stop();f.ctrl.stop();assert.equal(messages.at(-1),'===Бот "Айболит" выключен===');assert.equal(messages.length,2);
  f.ctrl.start(true,false);f.step();assert.equal(messages.length,2);
  f.ctrl.stop();f.ctrl.start(false,false);f.step();assert.equal(messages.length,3);
@@ -1484,5 +1484,105 @@ test('0.1.27 Mana Burn notification survives target change before regular step',
  const f=auxFake(raidGroup(),{boss,target:99},{manaBurn:true});f.aggro();f.step();f.begin(1398,99);f.result(0);
  f.s.boss={...boss,id:100};f.aggro(2,100);assert(!f.messages.includes('===Жгу ману==='));
  f.step(900);assert.equal(f.messages.filter(x=>x==='===Жгу ману===').length,1);assert.equal(f.messages.filter(x=>x==='===Мана сожжена===').length,1);
+});
+// v0.1.30: only exact Zaken may receive Might of Heaven, never automatic Mana Burn.
+const zaken={id:99,npcId:29022,distance:250,name:'Zaken'};
+test('Zaken: default-off Might; Mana Burn excluded even if Might is off or unavailable',()=>{
+ assert.equal(C.config({skills:{manaBurn:true}}).skills.mightOfHeaven,false);
+ for(const state of ['off','unknown','cooldown','mp','range']){
+  const f=auxFake(raidGroup(),{boss:{...zaken},target:99},{manaBurn:true,mightOfHeaven:state!=='off'});
+  if(state==='unknown')f.s.skills.mightOfHeaven.level=0;
+  if(state==='cooldown')f.s.skills.mightOfHeaven.ready=false;
+  if(state==='mp'){f.s.skills.manaBurn.mp=1;f.s.self.mp=68;f.s.potions=0;}
+  if(state==='range')f.s.boss.distance=401;
+  f.aggro();f.step();assert.deepEqual(f.requests,[],state);
+  assert.deepEqual(f.ctrl.burnBlockers(f.s,f.now(),null),['zaken-excluded']);
+ }
+});
+test('Zaken: enemy selection, confirmation and repeated native casts without overlap or mana notices',()=>{
+ const f=auxFake(raidGroup(),{boss:{...zaken},target:2},{mightOfHeaven:true,manaBurn:true});
+ f.aggro(3);f.step();assert.deepEqual(f.requests,[]);
+ f.aggro();f.step();assert.deepEqual(f.requests,[['enemy',99]]);
+ f.step(200);assert.equal(f.requests.length,1);
+ f.s.target=99;f.step();assert.deepEqual(f.requests.at(-1),['cast',1028]);
+ f.begin(1028,99,550);f.step(100);assert.equal(f.requests.length,2);
+ f.aggro();f.step(449);assert.equal(f.requests.length,2);
+ f.step(1);assert.deepEqual(f.requests,[['enemy',99],['cast',1028],['cast',1028]]);
+ assert(!f.messages.some(x=>/Жгу ману|Мана сожжена/.test(x)));
+ assert(!f.ctrl.raid.depleted);
+});
+test('Zaken: celestial is first when ready, Might works independently with no burn result hook',()=>{
+ const f=auxFake(raidGroup(),{boss:{...zaken},target:2},{celestial:true,mightOfHeaven:true});
+ f.ctrl.detachBurnHook();
+ f.aggro();f.step();assert.deepEqual(f.requests,[['cast',1418]]);
+ f.begin(1418,2);f.s.group[1].celestial=true;f.s.skills.celestial.ready=false;
+ f.step(850);assert.deepEqual(f.requests.at(-1),['enemy',99]);
+ f.s.target=99;f.step();assert.deepEqual(f.requests.at(-1),['cast',1028]);
+});
+test('Zaken: no tank leader combat triggers Might, ordinary bosses retain Mana Burn, adds never get Might',()=>{
+ const f=auxFake(raidGroup(),{boss:{...zaken},tankRoster:noTank(),target:99},{mightOfHeaven:true});
+ f.event({type:'leader-action',casterId:2,targetId:99});f.step();assert.deepEqual(f.requests,[['cast',1028]]);
+ for(const npcId of [25001,22215,29001,25259,25484]){
+  const g=auxFake(raidGroup(),{boss:{...boss,npcId},target:99},{mightOfHeaven:true,manaBurn:true});
+  g.aggro();g.step();assert.deepEqual(g.requests,[['cast',1398]]);
+ }
+});
+test('Zaken: ordinary healing and Cleanse take precedence over attack during target selection',()=>{
+ const f=auxFake(raidGroup(),{boss:{...zaken},target:2},{mightOfHeaven:true,manaBurn:true});
+ f.aggro();f.step();assert.deepEqual(f.requests,[['enemy',99]]);
+ f.s.group[1].hp=1700;f.step();assert.deepEqual(f.requests.at(-1),['cast',1218]);
+ const g=auxFake(raidGroup(),{boss:{...zaken},target:99},{mightOfHeaven:true});
+ g.s.skills.cleanse.ready=true;g.s.group[1].effects=[{id:1064,level:8,category:'silence',duration:20}];
+ g.aggro();g.step();assert.deepEqual(g.requests,[['target',2]]);
+ g.s.target=2;g.step();assert.deepEqual(g.requests.at(-1),['cast',1409]);
+});
+test('Zaken: range and MP from current skill, invalidated target on switch, no stale attack',()=>{
+ const f=auxFake(raidGroup(),{boss:{...zaken,distance:450},target:99},{mightOfHeaven:true,manaBurn:true});
+ f.s.skills.mightOfHeaven.range=450;f.s.skills.mightOfHeaven.mp=88;f.s.self.mp=87;f.s.potions=0;
+ f.aggro();f.step();assert.deepEqual(f.requests,[]);
+ f.s.self.mp=88;f.step();assert.deepEqual(f.requests,[['cast',1028]]);
+ const g=auxFake(raidGroup(),{boss:{...zaken},target:2},{mightOfHeaven:true,manaBurn:true});
+ g.aggro();g.step();g.s.boss={...boss,id:100};g.aggro(2,100);g.s.target=99;g.step();
+ assert.deepEqual(g.requests,[['enemy',99],['enemy',100]]);
+ g.s.target=100;g.step();assert.deepEqual(g.requests.at(-1),['cast',1398]);
+ const h=auxFake(raidGroup(),{boss:{...zaken},target:2},{mightOfHeaven:true,manaBurn:true});
+ h.aggro();h.step();h.s.boss=null;h.s.target=99;h.step();assert.deepEqual(h.requests,[['enemy',99]]);
+});
+test('Zaken: manually cast Mana Burn does not trigger automated burn notices; previous boss can switch to Zaken with Might disabled',()=>{
+ const f=auxFake(raidGroup(),{boss:{...zaken},target:99},{mightOfHeaven:true,manaBurn:true});
+ f.aggro();f.begin(1398,99);f.result(0);assert(!f.ctrl.raid.started&&!f.ctrl.raid.depleted);
+ f.step();assert(!f.messages.some(x=>/Жгу ману|Мана сожжена/.test(x)));
+ const g=auxFake(raidGroup(),{boss,target:99},{manaBurn:true});
+ g.aggro();g.s.boss={...zaken,id:100};g.aggro(2,100);g.step();assert.deepEqual(g.requests,[]);
+ assert.equal(g.ctrl.raid.npcId,29022);
+});
+test('Zaken: real adapter reads skill level, MP, range, cooldown and dispatches native selection/cast to exact NPC',()=>{
+ const f=liveFixture(),n=f.n,u=f.g.manGUI;
+ f.member.curHp=5000;f.member.classId=99;
+ const row={member:f.member,arrEffects:[]},infos={'1028:19':{name:'Might of Heaven',mpConsume:69,range:400}};
+ n.ui={getStrings:()=>({skillInfos:infos,npcTitles:{25259:'Raid Boss'}}),partyWnd:{arrMembers:[row],rows:new Map([[row,{classTexture:'L2UI_CH3.PartyWnd.party_styleicon3_3'}]])}};
+ n.items.skills.set(1028,{id:1028,level:19,isPassive:false});u.knownSkills.set(1028,19);
+ const enemy={objectId:99,npcId:29022,name:'Zaken',position:{x:400,y:0,z:0},isRemoved:false,isAttackable:true,isDead:false};
+ n.actors.objects.set(99,enemy);
+ n.deps={render:{player:{position:{x:0,y:0,z:0}}}};
+ n.session={game:{action:(id,pos,shift)=>{assert.equal(shift,false);f.requests.push(['enemy',id]);}}};
+ n.combat.startServerSkill=()=>{};n.combat.stopSkill=()=>{};
+ let s=f.adapter.capture('',99);assert.equal(s.boss.npcId,29022);assert.equal(s.boss.distance,400);assert.equal(s.skills.mightOfHeaven.level,19);
+ assert.equal(s.skills.mightOfHeaven.mp,69);assert.equal(s.skills.mightOfHeaven.range,400);
+ u.skillCoolTimes.set('1028:19',{endsAt:5000,startedAt:0});assert(!f.adapter.capture('',99).skills.mightOfHeaven.ready);
+ u.skillCoolTimes.clear();f.ctrl.setConfig({...conf,skills:{...conf.skills,mightOfHeaven:true,manaBurn:true}});
+ assert(f.ctrl.start(false,false));n.combat.startServerSkill(f.actor,99,28,49,.573);f.step();assert.deepEqual(f.requests,[['enemy',99]]);
+ f.target(99);f.step();assert.deepEqual(f.requests.at(-1),['cast',1028]);
+ n.combat.startServerSkill({objectId:10},99,1028,19,.55);enemy.isDead=true;f.step(550);
+ assert.equal(f.adapter.capture('',99).boss,null);assert.equal(f.requests.length,2);
+});
+test('Zaken: resurrection and Prayer retain priority; disabled attack creates no new request',()=>{
+ const f=auxFake([...raidGroup(),corpse(3)],{boss:{...zaken},target:3},{mightOfHeaven:true});
+ f.aggro();f.step();assert.deepEqual(f.requests,[['cast',1016]]);
+ const g=auxFake(raidGroup(),{boss:{...zaken},target:99},{mightOfHeaven:true});
+ g.s.skills.prayer.ready=true;g.ctrl.prayerDue=0;g.aggro();g.step();assert.deepEqual(g.requests,[['cast',1307]]);
+ const h=auxFake(raidGroup(),{boss:{...zaken},target:2},{mightOfHeaven:true,manaBurn:true});
+ h.aggro();h.step();h.ctrl.setConfig({...h.ctrl.settings,skills:{...h.ctrl.settings.skills,mightOfHeaven:false}});
+ h.s.target=99;h.step();assert.deepEqual(h.requests,[['enemy',99]]);
 });
 console.log(`\n${passed} checks passed`);

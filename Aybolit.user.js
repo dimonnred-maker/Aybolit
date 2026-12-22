@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Aybolit
 // @namespace    https://github.com/dimonnred-maker/Aybolit
-// @version      0.1.29
+// @version      0.1.30
 // @description  Помощник бишопа L2W.io: автохил группы и зелье маны
 // @match        https://l2w.io/*
 // @match        https://*.l2w.io/*
@@ -60,7 +60,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
 /* Tampermonkey entry; downloaded code runs in the game page, not the GM sandbox. */
 (async()=>{
   'use strict';
-  const installed='0.1.29';
+  const installed='0.1.30';
   const page=typeof unsafeWindow==='undefined'?window:unsafeWindow;
   if(page.__AybolitBooting||page.__BishopHelperPanel)return;
   page.__AybolitBooting=true;
@@ -88,6 +88,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
     prayer: {id:1307,name:'Prayer',mp:272,power:0,heal:0,time:2503,ore:0,group:true},
     celestial: {id:1418,name:'Celestial Shield',mp:60,power:0,heal:0,time:2503,ore:0,range:400},
     manaBurn: {id:1398,name:'Mana Burn',mp:103,power:0,heal:0,time:2503,ore:0,range:900},
+    mightOfHeaven: {id:1028,name:'Might of Heaven',mp:69,power:0,heal:0,time:2503,ore:0,range:400},
     resurrection: {id:1016,name:'Resurrection',mp:239,power:0,heal:0,time:3755,ore:0,range:400},
     noblesse: {id:1323,name:'Noblesse Blessing',mp:69,power:0,heal:0,time:2503,ore:5,range:400},
     massResurrection: {id:1254,name:'Mass Resurrection',mp:442,power:0,heal:0,time:6258,ore:0,range:750,group:true}
@@ -95,7 +96,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
   const DEFAULTS = Object.freeze({ start: 78, startMax:90, finish: 95, finishMax:100, emergency: 40, emergencyMax:40, restoreDeficit: 30, restoreDeficitMax:40,
     groupStart: 78, groupStartMax:90, groupMin: 2, balanceCritical: 30, balanceSafe: 45, beneCritical: 25,
     potionMp: 60, potionMpMax:70, singleRange: 600, groupRange: 740,
-    skills: Object.freeze(Object.fromEntries(Object.keys(SKILLS).map(k => [k,!['celestial','manaBurn'].includes(k)]))), potion: true, followLeader: false, attackAlert: false, oathReturn: false, resourceAlert: false, diagnosticLog: false });
+    skills: Object.freeze(Object.fromEntries(Object.keys(SKILLS).map(k => [k,!['celestial','manaBurn','mightOfHeaven'].includes(k)]))), potion: true, followLeader: false, attackAlert: false, oathReturn: false, resourceAlert: false, diagnosticLog: false });
   const RANGE_KEYS=Object.freeze(['start','finish','emergency','groupStart','potionMp','restoreDeficit']);
   const finite = Number.isFinite;
   const pct = (hp, max) => max > 0 ? 100 * hp / max : 0;
@@ -408,14 +409,16 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
     return Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
   }
   const MANA_BURN_INTERVAL=10000, BURN_RETRY_GRACE=650, BURN_RESULT_WINDOW=3000, MAJOR_REPEAT_GUARD=250;
+  const ZAKEN_ID=29022;
   const RAID_IDS=new Set([29001,29006,29014,29019,29066,29067,29068,29020,29025,29022,29028,29045,29046,29047,29054,29095,22215,22216,22217]);
-  const AUX=new Set(['celestial','manaBurn','resurrection','massResurrection','noblesse']);
+  const ENEMY_SKILLS=new Set(['manaBurn','mightOfHeaven']);
+  const AUX=new Set(['celestial',...ENEMY_SKILLS,'resurrection','massResurrection','noblesse']);
   const RES=new Set(['resurrection','massResurrection']);
   const bossValid=(a,strings)=>!!a&&a.isRemoved===false&&a.isDead===false&&a.isAttackable===true&&a.npcId>0&&(RAID_IDS.has(a.npcId)||strings?.npcTitles?.[a.npcId]==='Raid Boss');
   const NOBLESSE_REQUEST_TTL=60000, NOBLESSE_CONFIRM_TTL=10000;
   const OATH_ID=49807, OATH_DELAY=5000, OATH_STOP_WAIT=1800;
   const ATTACK_MESSAGE='===МЕНЯ БЬЮТ===';
-  const VERSION='0.1.29';
+  const VERSION='0.1.30';
   const START_MESSAGE='===Бот "Айболит" версия '+VERSION+' активирован===';
   const STOP_MESSAGE='===Бот "Айболит" выключен===';
   const ALERT_INTERVAL=10000, ALERT_MAX_AGE=1000, FOLLOW_STOP_TIMEOUT=30000;
@@ -1030,7 +1033,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
         decision:decision?{key:decision.key,targetId:decision.targetId,reason:decision.reason,affected:decision.affected}:null,
         follow:f?{leaderId:f.leaderId,distance:f.distance,available:f.leaderAvailable,following:f.followingLeader,otherActor:!!f.desiredActor&&!f.followingLeader,moving:f.locomotion,teleporting:f.teleporting,suspended:!!c.followRun?.suspended}:null,
         silence:c.silenceDiagnostic(s,t,decision),majorGuardMs:Math.max(0,c.majorReadyAt-t),
-        raid:c.raid?{boss:s.boss,shieldWanted:!!c.raid.shieldWanted,depleted:c.raid.depleted,lastBurn:finite(c.raid.lastBurn)?c.raid.lastBurn:null,waitingResult:c.burnWaiting(t),burnBlockers:c.burnBlockers(s,t,decision)}:null,resurrectionWait:[...c.resWait],mainTank:resolveMainTank(s.tankRoster,c.tankName),oath:s.oath,oathPhase:c.oathCast?.phase??c.oathQueue?.phase??null,status:c.status
+        raid:c.raid?{boss:s.boss,shieldWanted:!!c.raid.shieldWanted,depleted:c.raid.depleted,lastBurn:finite(c.raid.lastBurn)?c.raid.lastBurn:null,waitingResult:c.burnWaiting(t),burnBlockers:c.burnBlockers(s,t,decision),mightBlockers:c.mightBlockers(s,decision)}:null,resurrectionWait:[...c.resWait],mainTank:resolveMainTank(s.tankRoster,c.tankName),oath:s.oath,oathPhase:c.oathCast?.phase??c.oathQueue?.phase??null,status:c.status
       };
       const fingerprint=JSON.stringify({...state,tickGap:undefined});
       if(fingerprint!==this.lastFingerprint||t-this.lastStateAt>=15000){this.lastFingerprint=fingerprint;this.lastStateAt=t;this.add('state',{t,...state});}
@@ -1253,7 +1256,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
       if(!this.skillCleanup)this.skillToken=null;
     }
     trackBurnStart(e,t,matched){
-      const r=this.config.skills.manaBurn&&this.raid?.bossId===e.targetId?this.raid:null;
+      const r=this.config.skills.manaBurn&&this.raid?.bossId===e.targetId&&this.raid.npcId!==ZAKEN_ID?this.raid:null;
       if(r){
         r.lastBurn=t;r.started=true;
         // A delayed but real cast invalidates the earlier lack-of-start backoff.
@@ -1294,7 +1297,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
       });}catch{}
     }
     onAggro(e){
-      if(!this.config.skills.celestial&&!this.config.skills.manaBurn)return;
+      if(!this.config.skills.celestial&&!this.config.skills.manaBurn&&!this.config.skills.mightOfHeaven)return;
       const s=this.adapter.capture(this.tankName,e.targetId);
       const choice=resolveMainTank(s?.tankRoster,this.tankName);
       const tank=supportTarget(choice);
@@ -1434,6 +1437,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
     burnBlockers(s,t,decision){
       const r=this.raid,k=s.skills.manaBurn,why=[];
       if(!r)return ['no-raid'];
+      if(r.npcId===ZAKEN_ID||s.boss?.npcId===ZAKEN_ID)return ['zaken-excluded'];
       if(!this.config.skills.manaBurn)why.push('disabled');
       if(!this.burnCleanup)why.push('result-hook-unavailable');
       if(!k?.level||!k.ready)why.push('not-ready');
@@ -1443,6 +1447,21 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
       if(this.burnWaiting(t))why.push('waiting-result');
       if(r.depleted&&t-r.lastBurn<MANA_BURN_INTERVAL)why.push('maintenance-interval');
       if(decision&&decision.key!=='manaBurn')why.push('priority:'+decision.key);
+      if(this.active.size||this.settling.size)why.push('healing-cycle');
+      if(s.cast>0||this.pending)why.push('cast-or-selection');
+      if(s.self.magicBlocked||this.effects.for(s.self).some(e=>['silence','doom','fear','paralysis'].includes(e.category)))why.push('magic-blocked');
+      return why;
+    }
+    mightBlockers(s,decision){
+      const r=this.raid,k=s.skills.mightOfHeaven,why=[];
+      if(!r||r.npcId!==ZAKEN_ID)return ['not-zaken'];
+      if(!this.config.skills.mightOfHeaven)why.push('disabled');
+      if(!k?.level||!k.ready)why.push('not-ready');
+      if(s.self.mp<(k?.mp??0))why.push('mp');
+      if(s.boss?.id!==r.bossId||s.boss?.npcId!==ZAKEN_ID||!finite(s.boss.distance)||s.boss.distance>(k?.range??SKILLS.mightOfHeaven.range))why.push('target-or-range');
+      if(this.blocked.has('mightOfHeaven:'+r.bossId)||this.blocked.has('target:'+r.bossId))why.push('backoff');
+      if(!C.alive(s.group.find(p=>p.id===r.tankId)))why.push('support-target-not-alive');
+      if(decision&&decision.key!=='mightOfHeaven')why.push('priority:'+decision.key);
       if(this.active.size||this.settling.size)why.push('healing-cycle');
       if(s.cast>0||this.pending)why.push('cast-or-selection');
       if(s.self.magicBlocked||this.effects.for(s.self).some(e=>['silence','doom','fear','paralysis'].includes(e.category)))why.push('magic-blocked');
@@ -1495,14 +1514,19 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
           if(q.phase==='queued'&&t<q.until&&ready('noblesse',id)&&this.noblesseTarget(s,p))return action('noblesse',id);
         }
       }
-      if(r&&s.boss?.id===r.bossId&&C.alive(tank)){
-        if(this.burnCleanup&&ready('manaBurn',r.bossId)&&!this.burnWaiting(t)&&finite(s.boss.distance)&&s.boss.distance<=range('manaBurn')&&(!r.depleted||t-r.lastBurn>=MANA_BURN_INTERVAL))return action('manaBurn',r.bossId);
+      if(r&&s.boss?.id===r.bossId&&s.boss.npcId===r.npcId&&C.alive(tank)){
+        // Zaken has a dedicated damage skill. Never fall back to Mana Burn,
+        // even with the new skill disabled, unknown or temporarily unavailable.
+        if(r.npcId===ZAKEN_ID){
+          if(s.skills.mightOfHeaven?.level>0&&ready('mightOfHeaven',r.bossId)&&finite(s.boss.distance)&&s.boss.distance<=range('mightOfHeaven'))return action('mightOfHeaven',r.bossId);
+        }else if(this.burnCleanup&&ready('manaBurn',r.bossId)&&!this.burnWaiting(t)&&finite(s.boss.distance)&&s.boss.distance<=range('manaBurn')&&(!r.depleted||t-r.lastBurn>=MANA_BURN_INTERVAL))return action('manaBurn',r.bossId);
       }
       return normal;
     }
-    selectAction(s,a){if(a.key==='manaBurn')this.adapter.selectEnemy(s,a.targetId);else this.adapter.select(s,a.targetId);}
+    selectAction(s,a){if(ENEMY_SKILLS.has(a.key))this.adapter.selectEnemy(s,a.targetId);else this.adapter.select(s,a.targetId);}
     validTarget(s,a){
-      if(a.key==='manaBurn')return s.boss?.id===a.targetId&&finite(s.boss.distance)&&s.boss.distance<=(s.skills.manaBurn?.range??900);
+      if(ENEMY_SKILLS.has(a.key))return s.boss?.id===a.targetId&&this.raid?.bossId===a.targetId&&s.boss.npcId===this.raid.npcId&&
+        (a.key==='mightOfHeaven'?s.boss.npcId===ZAKEN_ID:s.boss.npcId!==ZAKEN_ID)&&finite(s.boss.distance)&&s.boss.distance<=(s.skills[a.key]?.range??SKILLS[a.key].range);
       const p=s.group.find(p=>p.id===a.targetId);
       if(a.key==='noblesse')return this.noblesseQueue.get(a.targetId)?.phase==='queued'&&this.noblesseTarget(s,p);
       if(a.key==='resurrection')return p?.corpse===true&&p.hp===0&&finite(p.distance)&&p.distance<=(s.skills.resurrection?.range??400);
@@ -2008,7 +2032,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
     .actions{display:flex;margin:9px 0}.actions button{width:100%}.actions button{border-radius:7px;padding:8px 6px;font-weight:750;border:1px solid #51685b;background:#2c3b32}.actions .start{background:#70d69b;border-color:#70d69b;color:#10271b}.actions .stop{background:#a54141;border-color:#b85757;color:#fff}
     .quiet{color:#9eaea3;font-size:11px}
     details{border-top:1px solid #324339;margin-top:10px;padding-top:8px}summary{cursor:pointer;color:#cce0d1;font-weight:650;user-select:none}.settings{padding-top:7px;display:grid;gap:6px}.setting{display:flex;justify-content:space-between;align-items:center;gap:7px;min-height:25px;font-size:11px}.setting input[type=number]{width:48px;min-width:0;flex:none;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px;text-align:right}.setting input[type=checkbox]{accent-color:#70d69b;width:15px;height:15px;margin:0;flex:none}.setting small{color:#9aac9f}.setting .label{flex:1;min-width:0;overflow-wrap:anywhere}.setting.range{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:4px;justify-items:stretch}.setting.range .label{grid-column:1/-1}.setting.range input[type=number]{width:100%;text-align:center}.setting.range .quiet{text-align:center}.setting.tank{display:grid;grid-template-columns:minmax(0,1fr);gap:4px}.setting.tank input{width:100%;min-width:0;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px}.settings{grid-template-columns:minmax(0,1fr)}.reset{max-width:100%;white-space:normal;overflow-wrap:anywhere;font-size:11px;background:#223229;border:1px solid #43584a;border-radius:5px;padding:6px}.log-select{width:100%;min-width:0;margin:6px 0;padding:4px;background:#1a251e;color:#eef6ee;border:1px solid #486052;border-radius:4px;font-size:11px}.foot{font-size:10px;color:#9bad9f;margin-top:8px}.check{display:flex;align-items:center;gap:6px;font-size:11px;color:#b8c9bc}.check input{accent-color:#70d69b;margin:0;flex:none}.warning{color:#e3ba76}
-    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.29 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
+    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.30 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
     <div class="body" id="body"><div class="status"><span class="dot" id="dot"></span><span id="status">Ожидаем клиент</span></div>
     <div class="actions"><button class="start" id="toggle">Включить</button></div>
     <div class="warning quiet" id="shotWarning" style="margin-top:5px" hidden></div>
@@ -2065,7 +2089,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=AybolitLoader;
     $(k==='potionMp'?'general':'settings').append(row);
   }
   for(const [k,label,min,max] of fields){const row=el('label','setting');row.append(el('span','label',label));const input=el('input');input.type='number';input.min=min;input.max=max;input.step=1;row.append(input);$('settings').append(row);controls.push({k,input,kind:'number'});input.addEventListener('change',()=>apply({...settings,[k]:input.value}));}
-  for(const [k,d] of Object.entries(C.SKILLS)){const row=el('label','setting');row.append(el('span','label',d.name));const input=el('input');input.type='checkbox';row.append(input);$(['cleanse','purify','prayer','celestial','manaBurn','resurrection','massResurrection','noblesse'].includes(k)?'general':'settings').append(row);controls.push({k,input,kind:'skill'});input.addEventListener('change',()=>apply({...settings,skills:{...settings.skills,[k]:input.checked}}));}
+  for(const [k,d] of Object.entries(C.SKILLS)){const row=el('label','setting');row.append(el('span','label',k==='mightOfHeaven'?'Might of Heaven (Zaken)':d.name));const input=el('input');input.type='checkbox';row.append(input);$(['cleanse','purify','prayer','celestial','manaBurn','mightOfHeaven','resurrection','massResurrection','noblesse'].includes(k)?'general':'settings').append(row);controls.push({k,input,kind:'skill'});input.addEventListener('change',()=>apply({...settings,skills:{...settings.skills,[k]:input.checked}}));}
   const potionRow=el('label','setting');potionRow.append(el('span','label','Автоматическое зелье маны'));const potion=el('input');potion.type='checkbox';potionRow.append(potion);$('general').append(potionRow);controls.push({k:'potion',input:potion,kind:'flag'});potion.addEventListener('change',()=>apply({...settings,potion:potion.checked}));
   for(const [k,label] of [['followLeader','Следовать за танком или лидером'],['attackAlert','Сообщать об атаке на бишопа'],['resourceAlert','Сообщать о нехватке ресурсов'],['oathReturn','Возвращаться к месту обета вслед за танком или лидером']]){
     const row=el('label','setting');row.append(el('span','label',label));const input=el('input');input.type='checkbox';row.append(input);

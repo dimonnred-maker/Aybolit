@@ -19,6 +19,7 @@
     prayer: {id:1307,name:'Prayer',mp:272,power:0,heal:0,time:2503,ore:0,group:true},
     celestial: {id:1418,name:'Celestial Shield',mp:60,power:0,heal:0,time:2503,ore:0,range:400},
     manaBurn: {id:1398,name:'Mana Burn',mp:103,power:0,heal:0,time:2503,ore:0,range:900},
+    mightOfHeaven: {id:1028,name:'Might of Heaven',mp:69,power:0,heal:0,time:2503,ore:0,range:400},
     resurrection: {id:1016,name:'Resurrection',mp:239,power:0,heal:0,time:3755,ore:0,range:400},
     noblesse: {id:1323,name:'Noblesse Blessing',mp:69,power:0,heal:0,time:2503,ore:5,range:400},
     massResurrection: {id:1254,name:'Mass Resurrection',mp:442,power:0,heal:0,time:6258,ore:0,range:750,group:true}
@@ -26,7 +27,7 @@
   const DEFAULTS = Object.freeze({ start: 78, startMax:90, finish: 95, finishMax:100, emergency: 40, emergencyMax:40, restoreDeficit: 30, restoreDeficitMax:40,
     groupStart: 78, groupStartMax:90, groupMin: 2, balanceCritical: 30, balanceSafe: 45, beneCritical: 25,
     potionMp: 60, potionMpMax:70, singleRange: 600, groupRange: 740,
-    skills: Object.freeze(Object.fromEntries(Object.keys(SKILLS).map(k => [k,!['celestial','manaBurn'].includes(k)]))), potion: true, followLeader: false, attackAlert: false, oathReturn: false, resourceAlert: false, diagnosticLog: false });
+    skills: Object.freeze(Object.fromEntries(Object.keys(SKILLS).map(k => [k,!['celestial','manaBurn','mightOfHeaven'].includes(k)]))), potion: true, followLeader: false, attackAlert: false, oathReturn: false, resourceAlert: false, diagnosticLog: false });
   const RANGE_KEYS=Object.freeze(['start','finish','emergency','groupStart','potionMp','restoreDeficit']);
   const finite = Number.isFinite;
   const pct = (hp, max) => max > 0 ? 100 * hp / max : 0;
