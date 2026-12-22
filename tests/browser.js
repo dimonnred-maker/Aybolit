@@ -57,7 +57,7 @@ const fs=require('node:fs');const os=require('node:os');const path=require('node
  assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('bishop-helper-v01-settings')).finish),94);
  await panel.getByText('Общие настройки',{exact:true}).click();
  assert.equal(await panel.locator('#healingSettings').evaluate(el=>el.open),false);
- await panel.getByRole('checkbox',{name:'Следовать за основным танком'}).check();
+ await panel.getByRole('checkbox',{name:'Следовать за танком или лидером'}).check();
  await panel.getByRole('checkbox',{name:'Сообщать об атаке на бишопа'}).check();
  await page.evaluate(()=>{window.mockCalls.length=0;window.mockClient.n.actors.objects.get(20).position.x=450;});
  await panel.getByRole('button',{name:'Включить'}).click();await page.waitForTimeout(300);

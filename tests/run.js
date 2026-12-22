@@ -822,7 +822,7 @@ test('Startup chat once per session, on joining party, never in dry run or solo'
  const f=fake(snapshot(undefined,{inParty:false}));const messages=[];
  f.a.sendPartyAlert=(_,msg)=>{messages.push(msg);return true;};
  f.ctrl.start(false,false);f.step();assert.deepEqual(messages,[]);
- f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.28 активирован===']);
+ f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.29 активирован===']);
  f.ctrl.stop();f.ctrl.stop();assert.equal(messages.at(-1),'===Бот "Айболит" выключен===');assert.equal(messages.length,2);
  f.ctrl.start(true,false);f.step();assert.equal(messages.length,2);
  f.ctrl.stop();f.ctrl.start(false,false);f.step();assert.equal(messages.length,3);
@@ -1003,6 +1003,51 @@ test('Res offer deduplicated until observed revival, new death is announced agai
  const f=auxFake([person(1,5000),corpse(2)]);f.step();f.begin(1016,2);f.step(900);f.step(10000);assert.equal(f.requests.length,1);
  f.s.group[1]=person(2,5000);f.step();f.s.group[1]=corpse(2);f.step();assert.equal(f.requests.length,2);
  f.begin(1016,2);f.step(900);assert.equal(f.messages.filter(x=>x==='===Воскрешаю Dead2===').length,2);
+});
+const noTank=()=>({complete:true,tanks:[],leader:{id:2,name:'Dan'}});
+test('Leader fallback requires complete roster, no tanks and another party member',()=>{
+ const {n,rows}=tankFixture([[2,88,'Dan','sword']]);
+ n.community.partyLeaderId=2;
+ assert.deepEqual(readPartyTanks(n,1),noTank());
+ assert.equal(resolveMainTank(noTank()).status,'leader');
+ for(const id of [1,0,9]){n.community.partyLeaderId=id;assert(!readPartyTanks(n,1).leader);}
+ n.community.partyLeaderId=2;rows.length=0;assert.equal(resolveMainTank(readPartyTanks(n,1)).status,'unknown');
+});
+test('Native leader attacks and targeted skills only for supported bosses, hooks removed',()=>{
+ const {n}=tankFixture([[2,88,'Dan','sword']]);n.community.partyLeaderId=2;
+ n.ui.getStrings=()=>({npcTitles:{25001:'Raid Boss',25002:'Raid Fighter'}});
+ n.actors={inWorld:true,userInfo:{objectId:1,curHp:100},objects:new Map()};
+ for(const [id,npcId] of [[99,25001],[98,25002],[97,22215],[96,20200]])n.actors.objects.set(id,{objectId:id,npcId,isDead:false,isRemoved:false,isAttackable:true});
+ const attack=()=>42; n.combat={startServerAttack:attack,startServerSkill(){},stopSkill(){}};
+ const seen=[],clean=new Adapter().observeOwnSkills(n,e=>seen.push(e));
+ const hit=(id,targetObjectId)=>n.combat.startServerAttack({objectId:id},[{targetObjectId}]);
+ hit(3,99);hit(2,98);hit(2,96);assert.equal(seen.length,0);
+ assert.equal(hit(2,99),42);n.combat.startServerSkill({objectId:2},97,123,1,.5);
+ assert.deepEqual(seen.map(e=>[e.type,e.targetId,e.source]),[['leader-action',99,'attack'],['leader-action',97,'skill']]);
+ n.community.partyLeaderId=1;hit(2,99);assert.equal(seen.length,2);
+ clean();assert.equal(n.combat.startServerAttack,attack);
+});
+test('Leader combat shields leader and burns same enemy, no duplicate on repeated attack',()=>{
+ const f=auxFake(raidGroup(),{boss,tankRoster:noTank()},{celestial:true,manaBurn:true});
+ const act={type:'leader-action',casterId:2,targetId:99};
+ f.step();f.event({...act,casterId:3});f.step();assert.deepEqual(f.requests,[]);
+ f.event(act);f.step();f.event(act);f.step();assert.deepEqual(f.requests,[['cast',1418]]);
+ f.begin(1418,2);f.s.group[1].celestial=true;f.step(850);assert.deepEqual(f.requests.at(-1),['enemy',99]);
+ f.s.target=99;f.step();assert.deepEqual(f.requests.at(-1),['cast',1398]);
+ f.s.tankRoster={complete:true,tanks:[{id:2,name:'Dan'}]};f.step();assert.equal(f.ctrl.raid,null);
+ f.event(act);assert.equal(f.ctrl.raid,null);
+});
+test('Leader Mana Burn works during shield cooldown and yields to healing',()=>{
+ const f=auxFake(raidGroup(),{boss,tankRoster:noTank(),target:99},{celestial:true,manaBurn:true});
+ f.s.skills.celestial.ready=false;f.event({type:'leader-action',casterId:2,targetId:99});f.step();
+ assert.deepEqual(f.requests,[['cast',1398]]);
+ const h=auxFake(raidGroup(),{boss,tankRoster:noTank()},{celestial:true,manaBurn:true});
+ h.s.group[1].hp=1900;h.event({type:'leader-action',casterId:2,targetId:99});h.step();
+ assert.deepEqual(h.requests,[['cast',1218]]);
+});
+test('Leader notice once with Follow enabled; no false tank announcement',()=>{
+ const f=auxFake(raidGroup(),{tankRoster:noTank()});f.ctrl.setConfig({...f.ctrl.settings,followLeader:true});
+ f.step();f.step(6000);assert.deepEqual(f.messages.filter(m=>m.includes('Танк')),['===Танк отсутствует, следую за Dan===']);
 });
 test('Only selected tank aggro starts raid; shield first; native burn zero starts 10s timer',()=>{
  const f=auxFake(raidGroup(),{boss},{celestial:true,manaBurn:true});

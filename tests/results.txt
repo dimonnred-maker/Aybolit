@@ -142,6 +142,11 @@ PASS Oath follows selected tank, not party leader
 PASS Resurrection needs a visible corpse in range; 1–2 single, 3+ mass, 750 inclusive
 PASS Resurrection never sacrifices healing, even when heal is unavailable; started res is locked
 PASS Res offer deduplicated until observed revival, new death is announced again
+PASS Leader fallback requires complete roster, no tanks and another party member
+PASS Native leader attacks and targeted skills only for supported bosses, hooks removed
+PASS Leader combat shields leader and burns same enemy, no duplicate on repeated attack
+PASS Leader Mana Burn works during shield cooldown and yields to healing
+PASS Leader notice once with Follow enabled; no false tank announcement
 PASS Only selected tank aggro starts raid; shield first; native burn zero starts 10s timer
 PASS Mana Burn runs without shield, prioritizes any heal, ignores unrelated zeros
 PASS Mana Burn late real start on same boss recovers timeout, unrelated target cannot confirm zero
@@ -189,13 +194,13 @@ PASS 0.1.27 journal stores lossless state deltas, old chunks and full quota fall
 PASS 0.1.27 reinstalls replaced system reader without losing an outstanding Mana Burn result
 PASS 0.1.27 Mana Burn notification survives target change before regular step
 
-190 checks passed
+195 checks passed
 Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.
-PASS actual 0.1.28 payload: SHA-256 and 0.1.27 -> 0.1.28 startup update
+PASS actual 0.1.29 payload: SHA-256 and 0.1.28 -> 0.1.29 startup update
 PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures
 PASS separate settings view, main-screen collapsed diagnostics, static reference, navigation while running, saved settings and safe reload (DOM mock)
 PASS diagnostic history, selection and actual JSON download (DOM mock)
 PASS JavaScript syntax
-14766c688440b82667215b600f530f9033fd38136a1897b0e0aa3efe08f48b2b  Aybolit.payload.js
-cb67a31319e7190fe3f6b6734650fcf397684add2799376682a23b0b3683cf4f  Aybolit.user.js
+e451b2247a5475d55a774866f67c75ce26638eb9ef4b6f50277dda151fb7b58e  Aybolit.payload.js
+5c0b0fe5b81754840d57e285ad80315a3c324092927dc52f690d71a1ff277698  Aybolit.user.js
 Live game test pending; browser integration not rerun.

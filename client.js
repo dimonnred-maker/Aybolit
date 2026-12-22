@@ -65,7 +65,7 @@
   const NOBLESSE_REQUEST_TTL=60000, NOBLESSE_CONFIRM_TTL=10000;
   const OATH_ID=49807, OATH_DELAY=5000, OATH_STOP_WAIT=1800;
   const ATTACK_MESSAGE='===МЕНЯ БЬЮТ===';
-  const VERSION='0.1.28';
+  const VERSION='0.1.29';
   const START_MESSAGE='===Бот "Айболит" версия '+VERSION+' активирован===';
   const STOP_MESSAGE='===Бот "Айболит" выключен===';
   const ALERT_INTERVAL=10000, ALERT_MAX_AGE=1000, FOLLOW_STOP_TIMEOUT=30000;
@@ -98,7 +98,8 @@
         if(typeof texture!=='string'||!texture||!p.name){complete=false;continue;}
         if(texture===TANK_TEXTURE)tanks.push({id:p.objectId,name:p.name});
       }
-      return {complete,tanks};
+      const leader=complete&&!tanks.length&&party.find(p=>p.objectId===n.community.partyLeaderId);
+      return leader?{complete,tanks,leader:{id:leader.objectId,name:leader.name}}:{complete,tanks};
     }catch{return unknown;}
   }
   function resolveMainTank(roster,nick=''){
@@ -110,9 +111,12 @@
       if(matches.length===1)return {status:'manual',tank:matches[0]};
       return {status:name?'invalid':'ambiguous',tank:null};
     }
+    if(roster?.complete&&!tanks.length&&roster.leader?.id>0)return {status:'leader',tank:null,leader:roster.leader};
     return {status:roster?.complete?'none':'unknown',tank:null};
   }
+  function supportTarget(choice){return choice.tank??choice.leader;}
   function tankStatus(selection){
+    if(selection.leader)return 'Без танка. Лидер: '+selection.leader.name;
     if(selection.tank)return 'Основной танк: '+selection.tank.name;
     return {ambiguous:'Несколько танков — укажи ник',invalid:'Ник не совпадает с танком в группе',none:'Танк не найден',unknown:'Ожидаем данные ролей группы'}[selection.status]??'Ожидаем данные ролей группы';
   }
@@ -215,7 +219,7 @@
         inCombat:me.isInCombat!==false,mp:finite(oathInfo?.mpConsume)?oathInfo.mpConsume:0};
       const inv=n.items.inventory, pot=[...inv.values()].find(i=>i.itemId===ITEMS.mana && i.count>0);
       const pc=n.items.sharedItemReuse.get(ITEMS.mana);
-      const tankRoster=readPartyTanks(n,me.objectId), tankId=resolveMainTank(tankRoster,tankName).tank?.id;
+      const tankRoster=readPartyTanks(n,me.objectId), tankId=supportTarget(resolveMainTank(tankRoster,tankName))?.id;
       const selfActor=n.actors.objects?.get?.(me.objectId);
       const liveSelf=selfActor?.objectId===me.objectId&&selfActor.isRemoved===false;
       const actorHp=liveSelf&&finite(selfActor.curHp)&&finite(selfActor.maxHp)&&selfActor.maxHp>0;
@@ -339,7 +343,7 @@
       // Exactly the two native clicks confirmed in the live client.
       const n=s.network, current=this.identity(), me=n.actors?.userInfo;
       if(current.network!==n||current.character!==s.self.id||!n.actors.inWorld||!me||me.curHp<=0||me.isAlikeDead||me.isDead)return false;
-      const f=followState(n,me,resolveMainTank(readPartyTanks(n,me.objectId),s.tankName).tank?.id);
+      const f=followState(n,me,supportTarget(resolveMainTank(readPartyTanks(n,me.objectId),s.tankName))?.id);
       if(!inParty(n,me.objectId)||f.teleporting||f.generation!==s.follow.generation||f.leaderId!==id||!f.leaderAvailable||!f.positionValid||f.locomotion||f.desiredActor)return false;
       n.requestPartyMemberAction(id,false,false);
       n.requestPartyMemberAction(id,false,false);
@@ -364,13 +368,24 @@
       const combat=n?.combat;
       if(typeof combat?.startServerSkill!=='function'||typeof combat.stopSkill!=='function')return null;
       const clean=[];
+      const leaderAction=(id,targetId,source)=>{
+        if(!n.actors?.inWorld||!id||id===n.actors.userInfo?.objectId||id!==n.community?.partyLeaderId||
+           !n.community.partyMembers?.has(id)||!targetId||targetId===id)return;
+        const enemy=n.actors.objects?.get(targetId);
+        if(!enemy?.isAttackable||!bossValid(enemy,n.ui?.getStrings?.()))return;
+        if(!readPartyTanks(n,n.actors.userInfo.objectId).leader)return;
+        notify({type:'leader-action',casterId:id,targetId,source});
+      };
       const emit=(type,id,skill,targetId,seconds,transient,castRef)=>{
         const me=n.actors?.userInfo;
         if(!n.actors?.inWorld||!me||me.curHp<=0||me.isDead||me.isAlikeDead)return;
         if(type==='start'&&skill===SKILLS.balance.id&&(id===me.objectId||n.community?.partyMembers?.has(id))&&finite(seconds)&&seconds>=0&&seconds<=60)
           notify({type:'balance',duration:seconds*1000});
         if(type==='start'&&id!==me.objectId&&skill===28&&n.community?.partyMembers?.has(id)){notify({type:'aggro',casterId:id,targetId});return;}
-        if(id!==me.objectId)return;
+        if(id!==me.objectId){
+          if(type==='start'&&skill>0&&skill!==18&&!transient)leaderAction(id,targetId,'skill');
+          return;
+        }
         if(type==='start'&&(transient||!Object.values(SKILLS).some(d=>d.id===skill)||!finite(seconds)||seconds<0||seconds>60))return;
         notify({type,skill,targetId,duration:seconds*1000,castRef});
       };
@@ -390,6 +405,17 @@
           clean.push(()=>{if(combat[key]===wrapper){if(own)Object.defineProperty(combat,key,own);else delete combat[key];}});
         }
       }catch{for(const undo of clean.reverse())try{undo();}catch{}return null;}
+      // Native attack events identify the attacker and the actual hit target.
+      if(typeof combat.startServerAttack==='function')try{
+        const key='startServerAttack',original=combat[key],own=Object.getOwnPropertyDescriptor(combat,key);
+        const wrapper=function(...args){
+          const result=original.apply(this,args);
+          try{leaderAction(args[0]?.objectId,args[1]?.[0]?.targetObjectId,'attack');}catch{}
+          return result;
+        };
+        combat[key]=wrapper;
+        if(combat[key]===wrapper)clean.push(()=>{if(combat[key]===wrapper){if(own)Object.defineProperty(combat,key,own);else delete combat[key];}});
+      }catch{}
       // The client calls setupGauge for changes to its own cast gauge.
       // Waking is not proof of a cast: the state machine still reads the gauge
       // and matches native skill events before issuing another command.
@@ -730,6 +756,15 @@
     tankNotice(s,t){
       if(this.dry||!s.inParty)return;
       const choice=resolveMainTank(s.tankRoster,this.tankName);
+      if(choice.leader){
+        if(!this.settings.followLeader||this.tankConfirmedId===-choice.leader.id||t<this.tankConfirmNext)return;
+        this.tankConfirmNext=t+5000;
+        const message='===Танк отсутствует, следую за '+choice.leader.name+'===';
+        try{if(this.adapter.sendPartyAlert?.(s,message)){
+          this.tankConfirmedId=-choice.leader.id;this.tankConfirmNext=-Infinity;this.log('Чат группы: '+message);
+        }}catch{this.log('Оповещение о лидере: чат недоступен');}
+        return;
+      }
       if(choice.tank){
         // Use the canonical name from the selected party member, never the typed
         // nickname or a particular character. Transient missing rows do not
@@ -843,7 +878,7 @@
       const token={};this.skillToken=token;
       try{this.skillCleanup=this.adapter.observeOwnSkills(this.network,e=>{
         if(!this.running||this.skillToken!==token)return;
-        if(e.type==='aggro'){this.onAggro(e);return;}
+        if(e.type==='aggro'||e.type==='leader-action'){this.onAggro(e);return;}
         if(e.type==='balance'){this.balanceUntil=Math.max(this.balanceUntil,this.now()+e.duration+1500);return;}
         const q=this.pending;if(e.type==='wake'){this.queueWake();return;}
         if(e.type==='start'&&e.skill===1398&&(!q||q.action.key!=='manaBurn'||q.action.targetId!==e.targetId||!['start','casting'].includes(q.phase))){
@@ -911,13 +946,16 @@
     onAggro(e){
       if(!this.config.skills.celestial&&!this.config.skills.manaBurn)return;
       const s=this.adapter.capture(this.tankName,e.targetId);
-      const tank=resolveMainTank(s?.tankRoster,this.tankName).tank;
+      const choice=resolveMainTank(s?.tankRoster,this.tankName);
+      const tank=supportTarget(choice);
+      if(!tank||tank.id===s.self.id||(e.type==='leader-action'&&!choice.leader))return;
       const accepted=!!s&&s.network===this.network&&tank?.id===e.casterId&&s.boss?.id===e.targetId&&C.alive(s.group.find(p=>p.id===tank.id));
-      if(this.journal.active)this.journal.add('raid-aggro',{casterId:e.casterId,targetId:e.targetId,tankId:tank?.id??null,boss:s?.boss??null,accepted:!!accepted});
+      if(this.journal.active)this.journal.add('raid-aggro',{role:choice.status,source:e.source??'aggro',casterId:e.casterId,targetId:e.targetId,tankId:tank?.id??null,boss:s?.boss??null,accepted:!!accepted});
       if(!accepted)return;
-      if(this.raid?.bossId!==s.boss.id||this.raid.tankId!==tank.id||this.raid.npcId!==s.boss.npcId){
+      const fallback=!!choice.leader;
+      if(this.raid?.bossId!==s.boss.id||this.raid.tankId!==tank.id||this.raid.npcId!==s.boss.npcId||this.raid.fallback!==fallback){
         this.retainRaidNotices();
-        this.raid={bossId:s.boss.id,npcId:s.boss.npcId,tankId:tank.id,lastBurn:-Infinity,started:false,depleted:false};
+        this.raid={fallback,bossId:s.boss.id,npcId:s.boss.npcId,tankId:tank.id,lastBurn:-Infinity,started:false,depleted:false};
       }
       const p=s.group.find(p=>p.id===tank.id);
       if(this.config.skills.celestial&&s.skills.celestial?.ready&&p.celestial===false&&this.pending?.action.key!=='celestial'&&this.now()>=(this.raid.shieldSent??-Infinity)+10000)this.raid.shieldWanted=true;
@@ -1012,7 +1050,13 @@
         if(t>=q.until)this.burnTicket=null;
       }
       for(const [id,until] of this.resWait){const p=s.group.find(p=>p.id===id);if(!p||C.alive(p)||t>=until)this.resWait.delete(id);}
-      if(this.raid&&(!s.boss||s.boss.id!==this.raid.bossId||s.boss.npcId!==this.raid.npcId||resolveMainTank(s.tankRoster,this.tankName).tank?.id!==this.raid.tankId)){this.retainRaidNotices();this.raid=null;}
+      if(this.raid){
+        const choice=resolveMainTank(s.tankRoster,this.tankName);
+        if(!s.boss||s.boss.id!==this.raid.bossId||s.boss.npcId!==this.raid.npcId||
+           supportTarget(choice)?.id!==this.raid.tankId||!!choice.leader!==!!this.raid.fallback){
+          this.retainRaidNotices();this.raid=null;
+        }
+      }
     }
     actionNotice(s,msg){
       if(this.dry||!s.inParty)return false;
@@ -1138,7 +1182,7 @@
             return;
           }
           if(e.type!=='start'||e.skill!==OATH_ID||e.id===this.character||this.oathCast)return;
-          // Resolve the current selected tank, not the party leader.
+          // Use the same selection as Follow, including the no-tank fallback.
           const f=this.capture()?.follow;
           if(!f?.leaderAvailable||f.leaderId!==e.id||f.teleporting||f.generation!==e.generation)return;
           if(this.oathSeen?.id===e.id&&this.oathSeen.generation===e.generation&&
@@ -1283,7 +1327,7 @@
       if(r.id!==null&&(!s.inParty||f.leaderId!==r.id)){
         this.requestFollowStop(false);
         this.followRun={id:null,generation:r.generation,owned:false,requested:false,suspended:false};
-        this.log('Follow: основной танк изменился');return;
+        this.log('Follow: цель изменилась');return;
       }
       if(r.id===null&&s.inParty&&f.leaderId!==s.self.id&&f.leaderId>0)r.id=f.leaderId;
     }
