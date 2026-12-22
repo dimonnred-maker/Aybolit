@@ -721,17 +721,17 @@ test('Tank candidate removal and name mismatch invalidate manual selection',()=>
  assert.equal(resolveMainTank(readPartyTanks(n,1),'OtherTank').status,'invalid');
  assert.equal(resolveMainTank(readPartyTanks(n,1),'Tank').tank.id,2);
 });
-test('Multiple tanks notice once per session, no healing or Follow interference',()=>{
+test('Multiple tanks notice sequence once per roster, no healing interference',()=>{
  const roster={complete:true,tanks:[{id:2,name:'Tank'},{id:3,name:'OtherTank'}]};
  const f=fake(snapshot([person(1,5000),person(2,3600)],{inParty:true,tankRoster:roster}));
  const notices=[];f.ctrl.adapter.sendPartyAlert=(_,msg)=>{if(!msg.startsWith('===Бот '))notices.push(msg);return true;};
  f.ctrl.start(false,false);f.step();
- assert.deepEqual(notices,['===Не указан основной танк===']);
+ assert.deepEqual(notices,['===Обнаружено несколько танков===']);
  assert.deepEqual(f.requests,[['cast',1401]]);
- f.step(60000);assert.equal(notices.length,1);
- f.ctrl.setTankName('Tank');f.step();assert.deepEqual(notices,['===Не указан основной танк===','===Танк определен: Tank===']);
+ f.step(2000);f.step(2000);f.step(60000);assert.equal(notices.length,3);
+ f.ctrl.setTankName('Tank');f.step();assert.deepEqual(notices,['===Обнаружено несколько танков===','1. Tank | 2. OtherTank','===Кого назначить основным танком? Введите номер===','===Танк определен: Tank===']);
  f.ctrl.stop();assert.equal(f.ctrl.tankName,'');
- f.ctrl.start(false,false);f.step();assert.equal(notices.length,3);
+ f.ctrl.start(false,false);f.step();assert.equal(notices.length,5);
 });
 test('Valid nick before startup, dry run and incomplete roster',()=>{
  const roster={complete:true,tanks:[{id:2,name:'Tank'},{id:3,name:'OtherTank'}]};
@@ -742,13 +742,13 @@ test('Valid nick before startup, dry run and incomplete roster',()=>{
  f.ctrl.stop();f.ctrl.start(false,false);f.s.inParty=false;f.step();assert.equal(notices.length,1);
  f.s.inParty=true;f.s.tankRoster={complete:false,tanks:[roster.tanks[0]]};f.step();assert.equal(notices.length,1);
  f.s.tankRoster={complete:true,tanks:[roster.tanks[0]]};f.step();assert.deepEqual(notices,['===Танк определен: Tank===','===Танк определен: Tank===']);
- f.s.tankRoster=roster;f.step();assert.equal(notices[2],'===Не указан основной танк===');
+ f.s.tankRoster=roster;f.step();assert.equal(notices[2],'===Обнаружено несколько танков===');
 });
 test('Unavailable chat retries safely and an automatic stop resets the session nickname',()=>{
  const f=fake(snapshot(undefined,{inParty:true,tankRoster:{complete:true,tanks:[{id:2,name:'A'},{id:3,name:'B'}]}}));
  let calls=0;f.ctrl.adapter.sendPartyAlert=(_,msg)=>msg.startsWith('===Бот ')||++calls>1;
  f.ctrl.setTankName('Wrong');f.ctrl.start(false,false);f.step();f.step(4999);assert.equal(calls,1);
- f.step(1);f.step(5000);assert.equal(calls,2);
+ f.step(1);f.step(2000);assert.equal(calls,3);
  f.s.self.hp=0;f.step();assert.equal(f.ctrl.tankName,'');assert(!f.ctrl.running);
 });
 test('Tank confirmation uses canonical nickname, announces changes and ignores temporary missing data',()=>{
@@ -822,7 +822,7 @@ test('Startup chat once per session, on joining party, never in dry run or solo'
  const f=fake(snapshot(undefined,{inParty:false}));const messages=[];
  f.a.sendPartyAlert=(_,msg)=>{messages.push(msg);return true;};
  f.ctrl.start(false,false);f.step();assert.deepEqual(messages,[]);
- f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.30 активирован===']);
+ f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.31 активирован===']);
  f.ctrl.stop();f.ctrl.stop();assert.equal(messages.at(-1),'===Бот "Айболит" выключен===');assert.equal(messages.length,2);
  f.ctrl.start(true,false);f.step();assert.equal(messages.length,2);
  f.ctrl.stop();f.ctrl.start(false,false);f.step();assert.equal(messages.length,3);
@@ -1287,12 +1287,12 @@ test('Noblesse multiple unique requests, skips out-of-range head and protects in
  f.g.manGUI.gauges.set(0,{startedAt:100,remaining:800});f.step();row.arrEffects=[{id:1323}];f.g.manGUI.gauges.clear();f.actor.position.x=100;f.step(800);
  assert.deepEqual(f.notices(),['===Накладываю NOBLESSE BLESSING на Second===']);assert.deepEqual(f.requests.at(-1),['target',20]);
 });
-test('Noblesse without effect confirmation does not announce or auto-repeat; disabled and dry run never subscribe',()=>{
+test('Noblesse without effect confirmation does not announce or auto-repeat; disabled ignores Noblesse while chat selection hook remains; dry run never subscribes',()=>{
  const f=noblesseFixture();f.ctrl.start(false,false);f.message();f.step();
  f.g.manGUI.gauges.set(0,{startedAt:50,remaining:800});f.step();f.g.manGUI.gauges.clear();f.step(800);f.step(10001);
  assert.deepEqual(f.notices(),[]);assert.deepEqual(f.requests,[['cast',1323]]);assert.equal(f.ctrl.noblesseQueue.size,0);
  f.message();assert.equal(f.ctrl.noblesseQueue.size,1);f.ctrl.setConfig({...conf,skills:{...conf.skills,noblesse:false}});
- assert.equal(f.sw.exL2wChannelText,f.original);assert.equal(f.ctrl.noblesseQueue.size,0);f.message();f.step();assert.equal(f.requests.length,1);
+ assert.notEqual(f.sw.exL2wChannelText,f.original);assert.equal(f.ctrl.noblesseQueue.size,0);f.message();f.step();assert.equal(f.requests.length,1);
  f.ctrl.stop();f.ctrl.setConfig(conf);f.ctrl.start(true,false);f.message();f.step();assert.equal(f.requests.length,1);assert.equal(f.sw.exL2wChannelText,f.original);
 });
 test('Noblesse interrupted or unacknowledged cast does not announce and cannot replay a stale request',()=>{
@@ -1584,5 +1584,61 @@ test('Zaken: resurrection and Prayer retain priority; disabled attack creates no
  const h=auxFake(raidGroup(),{boss:{...zaken},target:2},{mightOfHeaven:true,manaBurn:true});
  h.aggro();h.step();h.ctrl.setConfig({...h.ctrl.settings,skills:{...h.ctrl.settings.skills,mightOfHeaven:false}});
  h.s.target=99;h.step();assert.deepEqual(h.requests,[['enemy',99]]);
+});
+// v0.1.31 — actual party chat hook, deterministic mock clock.
+function voteFixture(){
+ const f=noblesseFixture(),other={...f.member,objectId:30,name:'Second',classId:90};
+ f.member.classId=99;
+ const row2={member:other,arrEffects:[]};
+ f.n.community.partyMembers.set(30,other);f.n.community.partyLeaderId=20;
+ f.n.ui.partyWnd.arrMembers.push(row2);
+ f.n.ui.partyWnd.rows=new Map([[f.row,{classTexture:tankTexture}],[row2,{classTexture:tankTexture}]]);
+ f.n.actors.objects.set(30,{objectId:30,isRemoved:false,position:{x:200,y:0,z:0}});
+ const log=[];f.adapter.sendPartyAlert=(_,msg)=>{if(!msg.startsWith('===Бот '))log.push(msg);return true;};
+ const number=(text='2',extra={})=>f.message({text,...extra});
+ return {...f,other,row2,log,number};
+}
+test('Tank chat: exact three messages 2 seconds apart; leader only, confirmation delayed, nickname populated',()=>{
+ const f=voteFixture();f.ctrl.start(false,false);f.step();
+ assert.deepEqual(f.log,['===Обнаружено несколько танков===']);f.number();assert.equal(f.ctrl.tankName,'');
+ f.step(1999);assert.equal(f.log.length,1);f.step(1);assert.equal(f.log[1],'1. Tank | 2. Second');
+ f.step(1999);assert.equal(f.log.length,2);f.step(1);assert.equal(f.log[2],'===Кого назначить основным танком? Введите номер===');
+ for(const [text,extra] of [['2',{senderId:30}],['2',{kind:5}],['2',{backlog:true}],['2',{channel:1}],[' 2',{}],['2 ',{}],['02',{}],['3',{}],['0',{}],['2!',{}]])f.number(text,extra);
+ assert.equal(f.ctrl.tankName,'');
+ assert.equal(f.number('2'),'native result');assert.equal(f.ctrl.tankName,'Second');
+ f.number('1');assert.equal(f.ctrl.tankName,'Second');f.step(1999);assert.equal(f.log.length,3);f.step(1);
+ assert.equal(f.log[3],'===Основной танк: Second===');f.step(60000);assert.equal(f.log.length,4);
+ f.ctrl.stop();assert.equal(f.ctrl.tankName,'');assert.equal(f.sw.exL2wChannelText,f.original);
+});
+test('Tank chat: changing leader or roster cancels stale numbers and restarts spaced prompt; manual valid entry cancels queue',()=>{
+ const f=voteFixture();f.ctrl.start(false,false);f.step();f.step(2000);f.step(2000);
+ f.n.community.partyLeaderId=30;f.number('2',{senderId:30});assert.equal(f.ctrl.tankName,'');
+ f.step(1999);assert.equal(f.log.length,3);f.step(1);assert.equal(f.log[3],'===Обнаружено несколько танков===');
+ f.n.community.partyMembers.delete(30);f.step(100);assert.equal(f.log.at(-1),'===Танк определен: Tank===');
+ f.n.community.partyLeaderId=20;f.n.community.partyMembers.set(30,f.other);f.step(2000);
+ f.ctrl.setTankName('Second');f.step();const count=f.log.length;f.step(10000);assert.equal(f.log.length,count);
+ assert.equal(f.ctrl.tankName,'Second');f.ctrl.stop();f.step(10000);assert.equal(f.log.length,count);
+});
+test('Tank chat: roster ordering stays stable, selection works without Noblesse and does not delay healing',()=>{
+ const f=voteFixture();f.ctrl.setConfig({...conf,skills:{...conf.skills,noblesse:false}});
+ f.member.curHp=3500;f.ctrl.start(false,false);f.step();
+ assert.deepEqual(f.requests,[['cast',1401]]);
+ f.n.ui.partyWnd.arrMembers.reverse();f.step(2000);f.step(2000);
+ assert.equal(f.log[1],'1. Tank | 2. Second');
+ f.number('1');assert.equal(f.ctrl.tankName,'Tank');
+ f.message();assert.equal(f.ctrl.noblesseQueue.size,0);
+});
+test('Tank chat: long lists split without truncating names and stop cancels remaining messages',()=>{
+ const f=voteFixture();f.member.name='A'.repeat(60);f.other.name='Б'.repeat(60);
+ f.ctrl.start(false,false);f.step();f.step(2000);assert.equal(f.log[1],'1. '+f.member.name);
+ f.step(2000);assert.equal(f.log[2],'2. '+f.other.name);
+ f.ctrl.stop();f.step(2000);assert.equal(f.log.length,3);
+});
+test('Tank chat: old choice rejected immediately on changed membership or incomplete roles',()=>{
+ const f=voteFixture();f.ctrl.start(false,false);f.step();f.step(2000);f.step(2000);
+ const extra={...f.member,objectId:40,name:'Third',classId:99};
+ f.n.community.partyMembers.set(40,extra);f.number('2');assert.equal(f.ctrl.tankName,'');
+ f.step();f.n.community.partyMembers.delete(40);f.step(2000);assert.equal(f.log.at(-1),'===Обнаружено несколько танков===');
+ f.step(2000);f.step(2000);f.n.ui.partyWnd.rows.delete(f.row2);f.number('2');assert.equal(f.ctrl.tankName,'');
 });
 console.log(`\n${passed} checks passed`);

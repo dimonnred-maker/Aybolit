@@ -67,7 +67,7 @@
   const NOBLESSE_REQUEST_TTL=60000, NOBLESSE_CONFIRM_TTL=10000;
   const OATH_ID=49807, OATH_DELAY=5000, OATH_STOP_WAIT=1800;
   const ATTACK_MESSAGE='===МЕНЯ БЬЮТ===';
-  const VERSION='0.1.30';
+  const VERSION='0.1.31';
   const START_MESSAGE='===Бот "Айболит" версия '+VERSION+' активирован===';
   const STOP_MESSAGE='===Бот "Айболит" выключен===';
   const ALERT_INTERVAL=10000, ALERT_MAX_AGE=1000, FOLLOW_STOP_TIMEOUT=30000;
@@ -76,7 +76,24 @@
     return members instanceof Map && [...members.values()].some(p=>p?.objectId>0&&p.objectId!==id);
   }
   const TANK_TEXTURE='L2UI_CH3.PartyWnd.party_styleicon3_3';
-  const TANK_MESSAGE='===Не указан основной танк===';
+  const TANK_MESSAGE='===Обнаружено несколько танков===', TANK_QUESTION='===Кого назначить основным танком? Введите номер===';
+  const TANK_CHAT_DELAY=2000, TANK_CHAT_LIMIT=80;
+  function tankVote(s,name){
+    if(!s?.inParty||!s.tankRoster?.complete||s.tankRoster.tanks.length<2||resolveMainTank(s.tankRoster,name).tank)return null;
+    const tanks=[...s.tankRoster.tanks].sort((a,b)=>a.id-b.id);
+    const leader=s.network?.community?.partyLeaderId??null;
+    const roster=s.network?.community?.partyMembers;
+    const members=(roster instanceof Map?[...roster.keys()]:s.group.map(p=>p.id)).sort((a,b)=>a-b);
+    const key=JSON.stringify([leader,members,tanks.map(p=>[p.id,p.name])]);
+    const lines=[];let line='';
+    for(const [i,p] of tanks.entries()){
+      const item=(i+1)+'. '+p.name;
+      if(line&&(line+' | '+item).length>TANK_CHAT_LIMIT){lines.push(line);line='';}
+      line+=(line?' | ':'')+item;
+    }
+    if(line)lines.push(line);
+    return {key,leader,tanks,messages:[TANK_MESSAGE,...lines,TANK_QUESTION],index:0};
+  }
   // Read the actual role icon, not the character's name, party position or leader.
   // Unknown/unrendered rows must not turn a partial roster into a single tank.
   function readPartyTanks(n,selfId){
@@ -238,7 +255,7 @@
     selectEnemy(s,id) {
       if(s.network.getTargetId()!==id)s.network.session.game.action(id,s.network.deps.render.player.position,false);
     }
-    observeNoblesseRequests(n,notify,diagnostic=()=>{}){
+    observeNoblesseRequests(n,notify,diagnostic=()=>{},onNumber=null){
       const key='exL2wChannelText',routes=['chatSwitch','channelChatWnd'];
       const hooks=new Map(),received=Object.fromEntries(routes.map(r=>[r,0]));
       // One server message can arrive through both UI routes (even as copies).
@@ -268,7 +285,7 @@
             if(active&&h.active)try{
               received[route]++;
               const raw=args[0];
-              if(raw?.text==='НОБЛ')m={kind:raw.kind,channel:raw.channel,backlog:raw.backlog,senderId:raw.senderId,time:raw.time};
+              if(raw?.text==='НОБЛ'||(onNumber&&typeof raw?.text==='string'&&/^[1-9]$/.test(raw.text)))m={kind:raw.kind,channel:raw.channel,backlog:raw.backlog,senderId:raw.senderId,time:raw.time,text:raw.text};
             }catch{}
             const root=dispatch===null;
             if(root)dispatch=new Set();
@@ -276,10 +293,10 @@
               const result=original.apply(this,args);
               if(m&&active&&h.active)try{
                 const valid=m.kind===4&&m.channel===0&&m.backlog===false&&Number.isSafeInteger(m.senderId)&&m.senderId>0;
-                report('receive',{route,...m,valid});
+                if(m.text==='НОБЛ')report('receive',{route,...m,valid});
                 if(valid){
                   const timed=Number.isSafeInteger(m.time)&&m.time>0;
-                  const eventKey=m.senderId+':'+(timed?m.time:'untimed');
+                  const eventKey=m.senderId+':'+(timed?m.time:'untimed')+':'+m.text;
                   if(dispatch.has(eventKey)||(timed&&recent.has(eventKey))){
                     report('duplicate-route',{route,id:m.senderId,time:m.time??null});
                   }else{
@@ -288,7 +305,7 @@
                       recent.set(eventKey,true);
                       if(recent.size>512)recent.delete(recent.keys().next().value);
                     }
-                    notify(m.senderId,route);
+                    if(m.text==='НОБЛ')notify(m.senderId,route);else onNumber?.(m.senderId,Number(m.text));
                   }
                 }
               }catch(e){report('error',{route,stage:'delivery',message:String(e?.message??e).slice(0,200)});}
@@ -711,7 +728,7 @@
       this.oathCleanup=null;this.oathToken=null;this.oathQueue=null;this.oathCast=null;this.oathSeen=null;
       this.skillCleanup=null;this.skillToken=null;this.stateCleanup=null;this.wakeToken=null;this.lastTick=null;this.tickGap=null;
       this.hitCleanup=null;this.hitToken=null;this.hitPending=null;this.lastHit=-Infinity;this.lastAlert=-Infinity;this.dotSample=null;this.balanceUntil=-Infinity;
-      this.tankName='';this.tankAlertSent=false;this.tankAlertNext=-Infinity;this.tankConfirmedId=null;this.tankConfirmNext=-Infinity;
+      this.tankName='';this.tankVote=null;this.tankChatNext=-Infinity;this.tankVoteConfirm=null;this.tankConfirmedId=null;this.tankConfirmNext=-Infinity;
       this.startNoticeSent=false;this.startNoticeNext=-Infinity;this.potionPending=null;
       this.noblesseQueue=new Map();this.noblesseCleanup=null;this.noblesseToken=null;
       this.raid=null;this.raidNoticesPending=[];this.burnTicket=null;this.burnCleanup=null;this.burnHookNext=-Infinity;this.majorReadyAt=-Infinity;this.resWait=new Map();this.resourceNotices=new Map();this.journal=new Journal();this.pending=null;this.last=null;this.shotRequests=new Map();this.shotNotice='';this.logs=[];this.status='Остановлен';this.timer=null;this.errors=0;
@@ -736,7 +753,7 @@
       if(old.oathReturn!==this.settings.oathReturn)this.syncOathHook();
       if(old.skills.noblesse!==this.settings.skills.noblesse)this.syncNoblesseHook();
     }
-    setTankName(name){this.tankName=String(name??'').slice(0,64);}
+    setTankName(name){this.tankName=String(name??'').slice(0,64);this.tankVoteConfirm=null;if(this.tankVote&&this.tankName.trim()&&resolveMainTank(this.last?.tankRoster,this.tankName).tank)this.tankVote=null;}
     startNotice(s,t){
       if(this.dry||!s.inParty||this.startNoticeSent||t<this.startNoticeNext)return;
       this.startNoticeNext=t+5000;
@@ -756,8 +773,12 @@
       catch{this.log('Оповещение о дебафе: чат недоступен');}
     }
     tankNotice(s,t){
-      if(this.dry||!s.inParty)return;
+      if(this.dry||!s.inParty){this.tankVote=null;this.tankVoteConfirm=null;return;}
       const choice=resolveMainTank(s.tankRoster,this.tankName);
+      const vote=tankVote(s,this.tankName);
+      if(!vote)this.tankVote=null;
+      else if(this.tankVote?.key!==vote.key){this.tankVote=vote;this.tankConfirmedId=null;}
+      if(this.tankVoteConfirm&&choice.tank?.id!==this.tankVoteConfirm)this.tankVoteConfirm=null;
       if(choice.leader){
         if(!this.settings.followLeader||this.tankConfirmedId===-choice.leader.id||t<this.tankConfirmNext)return;
         this.tankConfirmNext=t+5000;
@@ -771,23 +792,32 @@
         // Use the canonical name from the selected party member, never the typed
         // nickname or a particular character. Transient missing rows do not
         // clear the last announcement, so the same tank is not announced again.
-        if(choice.tank.id===this.tankConfirmedId||t<this.tankConfirmNext)return;
+        if(choice.tank.id===this.tankConfirmedId||t<this.tankConfirmNext||this.tankVoteConfirm&&t<this.tankChatNext)return;
         this.tankConfirmNext=t+5000;
-        const message='===Танк определен: '+choice.tank.name+'===';
+        const message=(this.tankVoteConfirm?'===Основной танк: ':'===Танк определен: ')+choice.tank.name+'===';
         try{
           if(this.adapter.sendPartyAlert?.(s,message)){
-            this.tankConfirmedId=choice.tank.id;this.tankConfirmNext=-Infinity;this.log('Чат группы: '+message);
+            this.tankConfirmedId=choice.tank.id;this.tankConfirmNext=-Infinity;this.tankVoteConfirm=null;this.log('Чат группы: '+message);
           }
         }catch{this.log('Оповещение о танке: чат недоступен');}
         return;
       }
-      if(this.tankAlertSent||t<this.tankAlertNext||(choice.status!=='ambiguous'&&choice.status!=='invalid'))return;
-      this.tankAlertNext=t+5000;
-      try{
-        if(this.adapter.sendPartyAlert?.(s,TANK_MESSAGE)){
-          this.tankAlertSent=true;this.log('Чат группы: '+TANK_MESSAGE);
-        }
-      }catch{this.log('Оповещение о танке: чат недоступен');}
+      const q=this.tankVote;
+      if(!q||q.index>=q.messages.length||t<this.tankChatNext)return;
+      const message=q.messages[q.index];
+      this.tankChatNext=t+5000; // retry failed sends without flooding
+      if(this.actionNotice(s,message)){q.index++;this.tankChatNext=t+TANK_CHAT_DELAY;}
+    }
+    acceptTankNumber(id,number){
+      const q=this.tankVote;
+      if(!this.running||this.dry||!q||q.index!==q.messages.length)return;
+      const s=this.capture(), live=tankVote(s,this.tankName);
+      if(!s||s.game!==this.game||s.network!==this.network||s.self.id!==this.character||!C.alive(s.self)||!live||live.key!==q.key)return;
+      if(id!==live.leader||!s.group.some(p=>p.id===id)||!Number.isInteger(number)||number<1||number>q.tanks.length)return;
+      const p=q.tanks[number-1];
+      if(resolveMainTank(s.tankRoster,p.name).tank?.id!==p.id)return;
+      this.tankName=p.name;this.tankVote=null;this.tankVoteConfirm=p.id;this.tankConfirmedId=null;this.tankConfirmNext=-Infinity;
+      this.log('Основной танк выбран в чате: '+p.name);this.queueWake();
     }
     nextHealthCycle(){
       this.config=C.cycleConfig(this.settings,this.rng,this.config,C.RANGE_KEYS.filter(k=>k!=='potionMp'));
@@ -819,7 +849,7 @@
       this.followRun=null;this.autoTimer=autoTimer;
       this.config=C.cycleConfig(this.settings,this.rng);this.cycleHadCare=false;this.groupContinuing=false;
       this.effects=new C.Effects();this.prayerDue=0;this.running=true;this.dry=dry;this.game=s.game;this.network=s.network;this.character=s.self.id;this.active=new Set();this.emergencyCare.clear();this.loss.clear();this.blocked.clear();this.settling.clear();this.pending=null;this.errors=0;this.last=s;this.logs=[];this.shotRequests.clear();this.shotNotice='';
-      this.tankAlertSent=false;this.tankAlertNext=-Infinity;this.tankConfirmedId=null;this.tankConfirmNext=-Infinity;
+      this.tankVote=null;this.tankChatNext=-Infinity;this.tankVoteConfirm=null;this.tankConfirmedId=null;this.tankConfirmNext=-Infinity;
       this.startNoticeSent=false;this.startNoticeNext=-Infinity;this.potionPending=null;
       this.raid=null;this.raidNoticesPending=[];this.burnTicket=null;this.majorReadyAt=-Infinity;this.balanceUntil=-Infinity;this.resWait.clear();this.resourceNotices.clear();this.journal.detach();
       if(this.settings.diagnosticLog)this.journal.start(this.settings,this.character,dry,false);
@@ -837,7 +867,7 @@
     }
     stop(reason='Остановлен') {
       const wasRunning=this.running;
-      clearInterval(this.timer);this.timer=null;this.running=false;this.tankName='';this.tankAlertSent=false;this.tankConfirmedId=null;this.tankConfirmNext=-Infinity;
+      clearInterval(this.timer);this.timer=null;this.running=false;this.tankName='';this.tankVote=null;this.tankVoteConfirm=null;this.tankChatNext=-Infinity;this.tankConfirmedId=null;this.tankConfirmNext=-Infinity;
       globalThis.document?.removeEventListener?.('visibilitychange',this.resumeWake);globalThis.document?.removeEventListener?.('resume',this.resumeWake);globalThis.removeEventListener?.('pageshow',this.resumeWake);this.resumeWake=null;
       this.detachNoblesseHook();this.detachBurnHook();this.detachHitHook();this.detachOathHook();this.detachSkillHook();this.detachStateHook();this.oathCast=null;
       if(wasRunning&&!this.dry)try{
@@ -969,12 +999,12 @@
     }
     syncNoblesseHook(){
       this.detachNoblesseHook();
-      if(!this.running||this.dry||!this.config.skills.noblesse||!this.adapter.observeNoblesseRequests)return;
+      if(!this.running||this.dry||!this.adapter.observeNoblesseRequests)return;
       const token={};this.noblesseToken=token;
       const diag=(type,data)=>{if(this.noblesseToken===token)this.journal.add('noblesse-'+type,data);};
       try{this.noblesseCleanup=this.adapter.observeNoblesseRequests(this.network,(id,route)=>{
         const reject=reason=>diag('reject',{id,route,reason});
-        if(!this.running||this.dry||this.noblesseToken!==token)return;
+        if(!this.running||this.dry||!this.config.skills.noblesse||this.noblesseToken!==token)return;
         if(id===this.character)return reject('self');
         if(this.noblesseQueue.has(id))return reject('duplicate');
         const s=this.capture();
@@ -991,7 +1021,7 @@
         this.noblesseQueue.set(id,{phase:'queued',until:this.now()+NOBLESSE_REQUEST_TTL});
         diag('queue',{id,name:p.name,phase:'queued',route,distance:p.distance,effect:p.noblesse??null});
         this.log('Запрос НОБЛ: '+p.name);this.queueWake();
-      },diag);}catch(e){diag('error',{stage:'subscription',message:String(e?.message??e).slice(0,200)});this.noblesseToken=null;}
+      },diag,(id,number)=>{if(this.noblesseToken===token)this.acceptTankNumber(id,number);});}catch(e){diag('error',{stage:'subscription',message:String(e?.message??e).slice(0,200)});this.noblesseToken=null;}
     }
     noblesseRemove(id,reason){
       const q=this.noblesseQueue.get(id);
@@ -1428,7 +1458,7 @@
         const id=this.adapter.identity?.();
         if(id && id.game===this.game && id.network===this.network && id.character===this.character){
           // Same character is temporarily unavailable (e.g. loading a new zone).
-          this.pending=null;for(const id of this.noblesseQueue.keys())this.noblesseRemove(id,'zone-loading');this.raid=null;this.raidNoticesPending=[];this.burnTicket=null;this.majorReadyAt=-Infinity;this.potionPending=null;this.settling.clear();this.loss.clear();this.emergencyCare.clear();this.hitPending=null;this.dotSample=null;this.oathQueue=null;this.oathCast=null;
+          this.pending=null;this.tankVote=null;this.tankVoteConfirm=null;for(const id of this.noblesseQueue.keys())this.noblesseRemove(id,'zone-loading');this.raid=null;this.raidNoticesPending=[];this.burnTicket=null;this.majorReadyAt=-Infinity;this.potionPending=null;this.settling.clear();this.loss.clear();this.emergencyCare.clear();this.hitPending=null;this.dotSample=null;this.oathQueue=null;this.oathCast=null;
           if(this.followRun){this.followRun.suspended=true;this.followRun.owned=false;}
           this.clearFollowStop();this.status='Ожидаем загрузку клиента';
           return;

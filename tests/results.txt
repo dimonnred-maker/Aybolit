@@ -106,7 +106,7 @@ PASS Tank recognition uses exact blue shield and accepts different tank classes
 PASS One tank auto-selected; no tanks or no party yields no selection
 PASS Stale rows, missing textures and invisible role data never guess a single tank
 PASS Tank candidate removal and name mismatch invalidate manual selection
-PASS Multiple tanks notice once per session, no healing or Follow interference
+PASS Multiple tanks notice sequence once per roster, no healing interference
 PASS Valid nick before startup, dry run and incomplete roster
 PASS Unavailable chat retries safely and an automatic stop resets the session nickname
 PASS Tank confirmation uses canonical nickname, announces changes and ignores temporary missing data
@@ -171,7 +171,7 @@ PASS Noblesse yields to healing even when heal unavailable, and to Cleanse
 PASS Live dinosaur Silence 5081 level 4 selects Cleanse, and unknown debuffs are diagnostic only
 PASS Noblesse selection is re-evaluated for sudden injury and no speculative cast
 PASS Noblesse multiple unique requests, skips out-of-range head and protects in-flight request
-PASS Noblesse without effect confirmation does not announce or auto-repeat; disabled and dry run never subscribe
+PASS Noblesse without effect confirmation does not announce or auto-repeat; disabled ignores Noblesse while chat selection hook remains; dry run never subscribes
 PASS Noblesse interrupted or unacknowledged cast does not announce and cannot replay a stale request
 PASS Noblesse correlated native start, confirmation before completion and no false notice
 PASS Noblesse captures packet before native mutation (0.1.22 lost this request)
@@ -202,15 +202,19 @@ PASS Zaken: range and MP from current skill, invalidated target on switch, no st
 PASS Zaken: manually cast Mana Burn does not trigger automated burn notices; previous boss can switch to Zaken with Might disabled
 PASS Zaken: real adapter reads skill level, MP, range, cooldown and dispatches native selection/cast to exact NPC
 PASS Zaken: resurrection and Prayer retain priority; disabled attack creates no new request
+PASS Tank chat: exact three messages 2 seconds apart; leader only, confirmation delayed, nickname populated
+PASS Tank chat: changing leader or roster cancels stale numbers and restarts spaced prompt; manual valid entry cancels queue
+PASS Tank chat: roster ordering stays stable, selection works without Noblesse and does not delay healing
+PASS Tank chat: long lists split without truncating names and stop cancels remaining messages
+PASS Tank chat: old choice rejected immediately on changed membership or incomplete roles
 
-204 checks passed
+209 checks passed
 Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.
-PASS actual 0.1.30 payload: SHA-256 and 0.1.29 -> 0.1.30 startup update
+PASS actual 0.1.31 payload: SHA-256 and 0.1.30 -> 0.1.31 startup update
 PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures
 PASS separate settings view, main-screen collapsed diagnostics, static reference, navigation while running, saved settings and safe reload (DOM mock)
 PASS diagnostic history, selection and actual JSON download (DOM mock)
 PASS JavaScript syntax
-d341ec6ae43cc1d3e06369a3b0fd3c260ddab4116c51b8cd80bb49be7a09e2f1  Aybolit.payload.js
-b0bac2c05bb2952cfacf94cc6406006eda346b08a92cc96230ce31b07984ff75  Aybolit.user.js
-Chrome integration attempted: blocked by environment socket() Operation not permitted before any page loaded.
-Live Zaken raid test pending.
+f188bacb9212d6875094de006080764211bddc24dc5408c9cf337a936d766ec9  Aybolit.payload.js
+aa33113150a44cb21414f6a28540e3d929109bab7d1ea40e85f9ca73d2d52e0e  Aybolit.user.js
+Live party chat and real browser integration pending.
