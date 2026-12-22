@@ -822,7 +822,7 @@ test('Startup chat once per session, on joining party, never in dry run or solo'
  const f=fake(snapshot(undefined,{inParty:false}));const messages=[];
  f.a.sendPartyAlert=(_,msg)=>{messages.push(msg);return true;};
  f.ctrl.start(false,false);f.step();assert.deepEqual(messages,[]);
- f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.33 активирован===']);
+ f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.34 активирован===']);
  f.ctrl.stop();f.ctrl.stop();assert.equal(messages.at(-1),'===Бот "Айболит" выключен===');assert.equal(messages.length,2);
  f.ctrl.start(true,false);f.step();assert.equal(messages.length,2);
  f.ctrl.stop();f.ctrl.start(false,false);f.step();assert.equal(messages.length,3);
@@ -1676,7 +1676,7 @@ test('Health wake coalesces burst, synchronous reentrant tick cannot double cast
   f.a.cast=(_,id)=>{f.requests.push(['cast',id]);f.ctrl.tick('reentrant');};
   notify({type:'hp'});notify({type:'hp'});assert.equal(queue.length,1);queue.shift()();
   assert.deepEqual(f.requests,[['cast',1401]]);assert.equal(f.ctrl.wakeSource,'hp');
-  notify({type:'hp'});assert.equal(queue.length,0);
+  notify({type:'hp'});assert.equal(queue.length,1);queue.shift()();assert.equal(f.requests.length,1);
   f.ctrl.queueWake();f.ctrl.autoTimer=false;f.ctrl.stop();queue.shift()();assert.equal(f.requests.length,1);
  }finally{globalThis.queueMicrotask=original;f.ctrl.stop();}
 });
@@ -1737,5 +1737,46 @@ test('Excluded member can be resurrected and does not block other resurrection w
  const y=person(3,0,5000,{dead:true,corpse:true});
  const f2=fake(snapshot([person(1,5000),person(2,100,5000,{name:'4ErEBAPA'}),y],{target:3}));
  f2.ctrl.start(false,false);f2.step();assert.deepEqual(f2.requests,[['cast',1016]]);
+});
+test('Anakazel all six NPC IDs recognized with special title; minions, removed/dead/nonattackable rejected',()=>{
+ const {bossInfo}=require('../client.js'),f=liveFixture();
+ f.n.ui={getStrings:()=>({npcTitles:{25338:"Invaders' Leader",25339:'Raid Fighter',25001:' Рейдовый босс '}})};
+ const actor={objectId:99,npcId:25333,name:'Anakazel',isDead:false,isRemoved:false,isAttackable:true,position:{x:200,y:0,z:0}};
+ f.n.actors.objects.set(99,actor);
+ for(let id=25333;id<=25338;id++){actor.npcId=id;const s=f.adapter.capture('',99,true);assert.equal(s.boss.npcId,id);assert(s.bossDiagnostic.valid);}
+ actor.npcId=25339;let s=f.adapter.capture('',99,true);assert.equal(s.boss,null);assert(s.bossDiagnostic.reasons.includes('not-classified'));
+ actor.npcId=25338;for(const key of ['isDead','isRemoved','isAttackable']){actor[key]=!actor[key];assert.equal(f.adapter.capture('',99,true).boss,null);actor[key]=!actor[key];}
+ actor.npcId=25001;assert(f.adapter.capture('',99,true).boss);
+ assert(bossInfo(null,{}).reasons.includes('actor-missing'));
+});
+test('Anakazel shield then Mana Burn through normal raid priority, zero keeps maintenance interval',()=>{
+ const f=auxFake(raidGroup(),{boss:{...boss,npcId:25338,name:'Anakazel'},target:2},{celestial:true,manaBurn:true});
+ f.aggro();f.step();assert.deepEqual(f.requests,[['cast',1418]]);
+ f.begin(1418,2);f.s.group[1].celestial=true;f.step(850);assert.deepEqual(f.requests.at(-1),['enemy',99]);
+ f.s.target=99;f.step();assert.deepEqual(f.requests.at(-1),['cast',1398]);
+ f.begin(1398,99);f.result(0);assert(f.ctrl.raid.depleted);
+ f.step(900);assert.equal(f.requests.filter(x=>x[0]==='cast'&&x[1]===1398).length,1);
+});
+test('HP and rejected aggro wakes recover completed pending without background poll; busy actor never duplicates',()=>{
+ const f=fake(snapshot([person(1,5000),person(2,1700)]),conf),queue=[],orig=globalThis.queueMicrotask;let state,native;
+ f.a.observeState=(_,fn)=>{state=fn;return ()=>{};};f.a.observeOwnSkills=(_,fn)=>{native=fn;return ()=>{};};
+ globalThis.queueMicrotask=fn=>queue.push(fn);
+ try{
+  f.ctrl.start(false,false);f.ctrl.autoTimer=true;f.step();
+  native({type:'start',skill:1218,targetId:2,duration:600});queue.shift()();
+  f.s.nativeBusy=true;f.advance(60000);state({type:'hp'});queue.shift()();assert.equal(f.requests.length,1);assert(f.ctrl.pending);
+  f.s.nativeBusy=false;f.s.nativeIdle=true;f.s.group[1].hp=3000;
+  native({type:'aggro',casterId:2,targetId:99});assert.equal(queue.length,1);queue.shift()();
+  assert.equal(f.requests.length,2);assert.equal(f.ctrl.wakeSource,'combat');
+ }finally{f.ctrl.autoTimer=false;f.ctrl.stop();globalThis.queueMicrotask=orig;}
+});
+test('Party HP and own skill field changes wake even without UI; refresh restores replaced objects',()=>{
+ const seen=[],me={objectId:1,curHp:100},a={objectId:1,curHp:100,selectedId:0,skill:null,pendingSkill:null},p={objectId:2,curHp:100};
+ const n={actors:{userInfo:me,objects:new Map([[1,a]])},community:{partyMembers:new Map([[2,p]])}};
+ const clean=new Adapter().observeState(n,e=>seen.push(e.type));
+ p.curHp=80;a.skill={id:1401};a.skill=null;assert.deepEqual(seen,['hp','cast-state','cast-state']);
+ const replacement={objectId:2,curHp:80};n.community.partyMembers.set(2,replacement);clean.refresh();
+ p.curHp=70;replacement.curHp=70;assert.equal(seen.length,4);clean();replacement.curHp=60;assert.equal(seen.length,4);
+ assert.equal(Object.getOwnPropertyDescriptor(replacement,'curHp').value,60);
 });
 console.log(`\n${passed} checks passed`);

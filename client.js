@@ -59,15 +59,28 @@
   }
   const MANA_BURN_INTERVAL=10000, BURN_RETRY_GRACE=650, BURN_RESULT_WINDOW=3000, MAJOR_REPEAT_GUARD=250;
   const ZAKEN_ID=29022;
-  const RAID_IDS=new Set([29001,29006,29014,29019,29066,29067,29068,29020,29025,29022,29028,29045,29046,29047,29054,29095,22215,22216,22217]);
+  const RAID_IDS=new Set([29001,29006,29014,29019,29066,29067,29068,29020,29025,29022,29028,29045,29046,29047,29054,29095,22215,22216,22217,25333,25334,25335,25336,25337,25338]);
   const ENEMY_SKILLS=new Set(['manaBurn','mightOfHeaven']);
   const AUX=new Set(['celestial',...ENEMY_SKILLS,'resurrection','massResurrection','noblesse']);
   const RES=new Set(['resurrection','massResurrection']);
-  const bossValid=(a,strings)=>!!a&&a.isRemoved===false&&a.isDead===false&&a.isAttackable===true&&a.npcId>0&&(RAID_IDS.has(a.npcId)||strings?.npcTitles?.[a.npcId]==='Raid Boss');
+  function bossInfo(a,strings){
+    const npcId=a?.npcId??null,title=strings?.npcTitles?.[npcId]??null;
+    const reasons=[];
+    if(!a)reasons.push('actor-missing');
+    else{
+      if(a.isRemoved!==false)reasons.push('removed-or-unknown');
+      if(a.isDead!==false)reasons.push('dead-or-unknown');
+      if(a.isAttackable!==true)reasons.push('not-attackable-or-unknown');
+      if(!Number.isInteger(npcId)||npcId<=0)reasons.push('invalid-npc-id');
+      if(!RAID_IDS.has(npcId)&&!['raid boss','рейдовый босс','рейд-босс'].includes(String(title??'').trim().toLowerCase()))reasons.push('not-classified');
+    }
+    return {objectId:a?.objectId??null,npcId,name:a?.name??null,title,isRemoved:a?.isRemoved??null,isDead:a?.isDead??null,isAttackable:a?.isAttackable??null,reasons,valid:!reasons.length};
+  }
+  const bossValid=(a,strings)=>bossInfo(a,strings).valid;
   const NOBLESSE_REQUEST_TTL=60000, NOBLESSE_CONFIRM_TTL=10000;
   const OATH_ID=49807, OATH_DELAY=5000, OATH_STOP_WAIT=1800;
   const ATTACK_MESSAGE='===МЕНЯ БЬЮТ===';
-  const VERSION='0.1.33';
+  const VERSION='0.1.34';
   const START_MESSAGE='===Бот "Айболит" версия '+VERSION+' активирован===';
   const STOP_MESSAGE='===Бот "Айболит" выключен===';
   const ALERT_INTERVAL=10000, ALERT_MAX_AGE=1000, FOLLOW_STOP_TIMEOUT=30000;
@@ -244,10 +257,11 @@
       const actorHp=liveSelf&&finite(selfActor.curHp)&&finite(selfActor.maxHp)&&selfActor.maxHp>0;
       const damageVitals={hp:actorHp?selfActor.curHp:me.curHp,maxHp:actorHp?selfActor.maxHp:me.maxHp,
         hpSource:actorHp?'actor':'userInfo',cp:me.curCp,maxCp:me.maxCp};
-      const nativeIdle=selfActor?.objectId===me.objectId&&selfActor.isRemoved===false&&selfActor.skill===null&&selfActor.pendingSkill===null;
+      const nativeIdle=liveSelf&&selfActor.skill===null&&selfActor.pendingSkill===null;
+      const nativeBusy=liveSelf&&(selfActor.skill!=null||selfActor.pendingSkill!=null);
       const enemy=n.actors.objects?.get?.(bossId);
       const boss=bossValid(enemy,strings)?{id:enemy.objectId,npcId:enemy.npcId,name:enemy.name,distance:distance(n.deps?.render?.player?.position??me,enemy.actor?.position??enemy.position)}:null;
-      return {boss,damageVitals,game:g,network:n, self:group[0],group,skills,oath,tankRoster,tankName,inParty:inParty(n,me.objectId),follow:followState(n,me,tankId),cast,castStart:gauge?.startedAt??null,nativeIdle,target:n.getTargetId(),
+      return {boss,bossDiagnostic:collectUnknown&&bossId!=null?bossInfo(enemy,strings):null,damageVitals,game:g,network:n, self:group[0],group,skills,oath,tankRoster,tankName,inParty:inParty(n,me.objectId),follow:followState(n,me,tankId),cast,castStart:gauge?.startedAt??null,nativeIdle,nativeBusy,gameNow,target:n.getTargetId(),
         castSpd:me.castSpd, shots:blessedShotState(n,strings), ore:itemCount(inv,ITEMS.ore), potions:itemCount(inv,ITEMS.mana), holyWater:itemCount(inv,ITEMS.holyWater),
         potionObjectId:pot?.objectId??null,potionCooldown:itemCooldown(n.items.sharedItemReuse,ITEMS.mana,this.now()),potionReceived:pc?.receivedAt??null};
     }
@@ -383,7 +397,7 @@
       g.moveBackwardToLocation({...from,x:from.x+30},from);
       return true;
     }
-    observeOwnSkills(n,notify) {
+    observeOwnSkills(n,notify,diagnostic=()=>{}) {
       const combat=n?.combat;
       if(typeof combat?.startServerSkill!=='function'||typeof combat.stopSkill!=='function')return null;
       const clean=[];
@@ -411,13 +425,19 @@
       try{
         for(const [key,extract] of [
           ['startServerSkill',a=>emit('start',a[0]?.objectId,a[2],a[1],a[4],a[6],a[0]?.skill)],
-          ['stopSkill',(a,before)=>{if(before===null)return;emit('stop',a[0],before?.id,undefined,undefined,undefined,before);}]
+          ['stopSkill',(a,before)=>{if(before===null){if(a[0]===n.actors?.userInfo?.objectId)notify({type:'wake'});return;}emit('stop',a[0],before?.id,undefined,undefined,undefined,before);}]
         ]){
           const original=combat[key],own=Object.getOwnPropertyDescriptor(combat,key);
           const wrapper=function(...args){
             const actor=key==='stopSkill'?n.actors?.objects?.get?.(args[0]):undefined;
             const before=actor?.skill??actor?.pendingSkill??(actor?.skill===null&&actor?.pendingSkill===null?null:undefined);
-            const result=original.apply(this,args);try{extract(args,before);}catch{}return result;
+            const ownCast=(key==='stopSkill'?args[0]:args[0]?.objectId)===n.actors?.userInfo?.objectId;
+            const entered=ownCast?nowDefault():null;
+            const result=original.apply(this,args);
+            try{
+              if(ownCast)diagnostic('native-hook',{method:key,entered,returned:nowDefault(),skill:key==='stopSkill'?before?.id??null:args[2],before:key==='stopSkill'?(before===null?'idle':before===undefined?'unknown':'active'):null});
+              extract(args,before);
+            }catch{}return result;
           };
           combat[key]=wrapper;
           if(combat[key]!==wrapper)throw Error('hook unavailable');
@@ -450,7 +470,7 @@
     observeState(n,notify) {
       // Only local state already observed in the client. Optional hooks are
       // restored exactly, and the 50 ms poll remains the authoritative fallback.
-      const clean=[];
+      const clean=[],watched=new Map();
       const emit=type=>{try{notify({type});}catch{}};
       const snapshot=()=>{
         const me=n?.actors?.userInfo,actor=n?.actors?.objects?.get?.(me?.objectId);
@@ -467,7 +487,7 @@
           const original=object[key],own=Object.getOwnPropertyDescriptor(object,key);
           const wrapper=function(...args){
             const result=original.apply(this,args);
-            try{changed();}catch{}
+            try{refresh();changed();}catch{}
             return result;
           };
           object[key]=wrapper;
@@ -477,19 +497,31 @@
       // Watch only existing configurable writable own data fields. Never
       // replace native accessor descriptors or send a command from a setter.
       const watch=(object,key,type)=>{
+        if(!object)return;
+        if(watched.get(object)?.has(key))return;
         try{
           const d=Object.getOwnPropertyDescriptor(object,key);
           if(!d?.configurable||!d.writable||!Object.hasOwn(d,'value'))return;
           let value=d.value;
           const get=()=>value,set=next=>{const changed=next!==value;value=next;if(changed){try{if(type==='hp')previous=snapshot();emit(type);}catch{}}};
           Object.defineProperty(object,key,{configurable:true,enumerable:d.enumerable,get,set});
-          clean.push(()=>{if(Object.getOwnPropertyDescriptor(object,key)?.get===get)Object.defineProperty(object,key,{...d,value});});
+          if(!watched.has(object))watched.set(object,new Map());
+          watched.get(object).set(key,()=>{if(Object.getOwnPropertyDescriptor(object,key)?.get===get)Object.defineProperty(object,key,{...d,value});});
         }catch{}
       };
-      const me=n?.actors?.userInfo,actor=n?.actors?.objects?.get?.(me?.objectId);
-      watch(me,'curHp','hp');
-      watch(actor,'selectedId','target');
-      return clean.length?()=>{for(const undo of clean.reverse())try{undo();}catch{}}:null;
+      const refresh=()=>{
+        const me=n?.actors?.userInfo,actor=n?.actors?.objects?.get?.(me?.objectId);
+        const members=[...Array.from(n.community?.partyMembers?.values?.()??[])];
+        const live=new Set([me,actor,...members]);
+        for(const [object,keys] of watched)if(!live.has(object)){for(const undo of keys.values())try{undo();}catch{}watched.delete(object);}
+        watch(me,'curHp','hp');watch(actor,'curHp','hp');watch(actor,'selectedId','target');
+        watch(actor,'skill','cast-state');watch(actor,'pendingSkill','cast-state');
+        for(const p of members)watch(p,'curHp','hp');
+      };
+      refresh();
+      if(!clean.length&&!watched.size)return null;
+      const dispose=()=>{for(const undo of clean.reverse())try{undo();}catch{}for(const keys of watched.values())for(const undo of keys.values())try{undo();}catch{}watched.clear();};
+      dispose.refresh=refresh;return dispose;
     }
     observeOath(n,notify) {
       const combat=n?.combat;
@@ -711,7 +743,7 @@
         group:s.group.map(p=>({id:p.id,name:p.name,hp:p.hp,maxHp:p.maxHp,mp:p.mp,maxMp:p.maxMp,distance:p.distance,dead:p.dead,corpse:!!p.corpse,celestial:p.celestial??null,noblesse:p.noblesse??null,lossRate:p.lossRate??0,effects:p.effects??null,unrecognizedDebuffs:p.unrecognizedDebuffs??null,magicBlocked:!!p.magicBlocked})),
         skills:Object.fromEntries(Object.entries(s.skills).map(([k,v])=>[k,{level:v.level,ready:v.ready,cooldown:v.cooldown,mp:v.mp,time:v.time,range:v.range??null,heal:v.heal??null}])),
         resources:{ore:s.ore,holyWater:s.holyWater,potions:s.potions,potionCooldown:s.potionCooldown,shots:s.shots},
-        target:s.target,cast:s.cast,phase:c.pending?.phase??null,pending:c.pending?.action?.key??null,potionPending:!!c.potionPending,
+        target:s.target,cast:s.cast,castStart:s.castStart,nativeIdle:s.nativeIdle??null,nativeBusy:s.nativeBusy??null,gameNow:s.gameNow??null,phase:c.pending?.phase??null,pending:c.pending?.action?.key??null,potionPending:!!c.potionPending,
         noblesse:c.noblesseDiagnostic(s,t,decision),nativeObserver:!!c.skillCleanup,stateObserver:!!c.stateCleanup,nativeCast:!!c.pending?.nativeStart,visibility:globalThis.document?.visibilityState??null,tickGap:c.tickGap??null,
         decision:decision?{key:decision.key,targetId:decision.targetId,reason:decision.reason,affected:decision.affected}:null,
         follow:f?{leaderId:f.leaderId,distance:f.distance,available:f.leaderAvailable,following:f.followingLeader,otherActor:!!f.desiredActor&&!f.followingLeader,moving:f.locomotion,teleporting:f.teleporting,suspended:!!c.followRun?.suspended}:null,
@@ -898,8 +930,8 @@
     queueWake(source='event'){
       const token=this.wakeToken;
       if(!this.autoTimer||!this.running||!token||token.queued)return;
-      token.queued=true;
-      queueMicrotask(()=>{token.queued=false;if(this.running&&this.wakeToken===token)this.tick(source);});
+      token.queued=true;const queuedAt=this.now();
+      queueMicrotask(()=>{token.queued=false;if(this.running&&this.wakeToken===token){this.wakeLag=this.now()-queuedAt;this.tick(source);}});
     }
     syncStateHook(){
       this.detachStateHook();
@@ -907,11 +939,8 @@
       if(this.dry||typeof this.adapter.observeState!=='function')return;
       try{this.stateCleanup=this.adapter.observeState(this.network,e=>{
         if(this.wakeToken!==token||!this.running)return;
-        // Don't do a full extra capture while a confirmed cast is running.
-        // Its completion will wake us anyway. Target confirmation wakes only
-        // a pending selection, and HP events wake idle/selection decisions.
+        // A missing STOP must not suppress all HP wakes while a cast is pending.
         if(e.type==='target'&&this.pending?.phase!=='target')return;
-        if(e.type==='hp'&&this.pending&&this.pending.phase!=='target')return;
         this.queueWake(e.type);
       });}catch{this.stateCleanup=null;}
     }
@@ -927,28 +956,29 @@
       const token={};this.skillToken=token;
       try{this.skillCleanup=this.adapter.observeOwnSkills(this.network,e=>{
         if(!this.running||this.skillToken!==token)return;
-        if(e.type==='aggro'||e.type==='leader-action'){this.onAggro(e);return;}
+        if(e.type==='aggro'||e.type==='leader-action'){this.queueWake('combat');this.onAggro(e);return;}
         if(e.type==='balance'){this.balanceUntil=Math.max(this.balanceUntil,this.now()+e.duration+1500);return;}
-        const q=this.pending;if(e.type==='wake'){this.queueWake();return;}
+        const q=this.pending;if(e.type==='wake'){this.queueWake('gauge');return;}
+        const rejected=reason=>{if(this.journal.active)this.journal.add('native-cast-filter',{event:e.type,skill:e.skill??null,reason,phase:q?.phase??null});this.queueWake('native-'+e.type);};
         if(e.type==='start'&&e.skill===1398&&(!q||q.action.key!=='manaBurn'||q.action.targetId!==e.targetId||!['start','casting'].includes(q.phase))){
           // A real own cast may arrive after the request timeout (or be manual).
           // Its result still belongs to the tracked boss if the target matches.
           this.trackBurnStart(e,this.now(),false);this.queueWake();return;
         }
-        if(!q||!['start','casting'].includes(q.phase))return;
+        if(!q||!['start','casting'].includes(q.phase))return rejected('no-matching-pending');
         const t=this.now();
         if(e.type==='start'){
-          if(q.nativeStart||e.skill!==q.action.skillId||q.action.targetId!==null&&e.targetId!==q.action.targetId)return;
+          if(q.nativeStart||e.skill!==q.action.skillId||q.action.targetId!==null&&e.targetId!==q.action.targetId)return rejected('start-mismatch-or-duplicate');
           q.nativeStart={at:t,duration:e.duration,castRef:e.castRef};
           if(q.action.key==='manaBurn')this.trackBurnStart(e,t,true);
         }else if(e.type==='stop'){
-          if(!q.nativeStart||q.nativeStop!==undefined||e.skill!==undefined&&e.skill!==q.action.skillId||e.castRef&&q.nativeStart.castRef&&e.castRef!==q.nativeStart.castRef)return;
+          if(!q.nativeStart||q.nativeStop!==undefined||e.skill!==undefined&&e.skill!==q.action.skillId||e.castRef&&q.nativeStart.castRef&&e.castRef!==q.nativeStart.castRef)return rejected('stop-mismatch-or-duplicate');
           q.nativeStop=t;
         }else return;
         if(this.journal.active)this.journal.add('native-cast',{event:e.type,key:q.action.key,skillId:q.action.skillId,targetId:q.action.targetId,duration:e.type==='start'?e.duration:null});
         // React to the actual client's completed event, outside the game's own call stack.
-        this.queueWake();
-      });}catch{this.skillCleanup=null;}
+        this.queueWake('native-'+e.type);
+      },(type,data)=>{if(this.skillToken===token&&this.journal.active)this.journal.add(type,data);});}catch{this.skillCleanup=null;}
       if(!this.skillCleanup)this.skillToken=null;
     }
     trackBurnStart(e,t,matched){
@@ -1011,12 +1041,12 @@
     }
     onAggro(e){
       if(!this.config.skills.celestial&&!this.config.skills.manaBurn&&!this.config.skills.mightOfHeaven)return;
-      const s=this.adapter.capture(this.tankName,e.targetId);
+      const s=this.adapter.capture(this.tankName,e.targetId,this.journal.active);
       const choice=resolveMainTank(s?.tankRoster,this.tankName);
       const tank=supportTarget(choice);
       if(!tank||tank.id===s.self.id||(e.type==='leader-action'&&!choice.leader))return;
       const accepted=!!s&&s.network===this.network&&tank?.id===e.casterId&&s.boss?.id===e.targetId&&C.alive(s.group.find(p=>p.id===tank.id));
-      if(this.journal.active)this.journal.add('raid-aggro',{role:choice.status,source:e.source??'aggro',casterId:e.casterId,targetId:e.targetId,tankId:tank?.id??null,boss:s?.boss??null,accepted:!!accepted});
+      if(this.journal.active)this.journal.add('raid-aggro',{role:choice.status,source:e.source??'aggro',casterId:e.casterId,targetId:e.targetId,tankId:tank?.id??null,boss:s?.boss??null,bossDiagnostic:s?.bossDiagnostic??null,accepted:!!accepted});
       if(!accepted)return;
       const fallback=!!choice.leader;
       if(this.raid?.bossId!==s.boss.id||this.raid.tankId!==tank.id||this.raid.npcId!==s.boss.npcId||this.raid.fallback!==fallback){
@@ -1511,7 +1541,7 @@
       const t=this.now(), captureStart=nowDefault(), s=this.capture();
       this.captureMs=nowDefault()-captureStart;
       this.tickGap=this.lastTick===null?null:t-this.lastTick;this.lastTick=t;
-      if(this.journal.active&&this.tickGap>=1000)this.journal.add('tick-delay',{gapMs:this.tickGap,previousWorkMs:this.tickWorkMs,previousFlushMs:this.journal.flushMs,captureMs:this.captureMs,source:this.wakeSource,visibility:globalThis.document?.visibilityState??null});
+      if(this.journal.active&&this.tickGap>=1000)this.journal.add('tick-delay',{gapMs:this.tickGap,previousWorkMs:this.tickWorkMs,previousFlushMs:this.journal.flushMs,captureMs:this.captureMs,source:this.wakeSource,wakeLagMs:this.wakeSource==='poll'?null:this.wakeLag??null,visibility:globalThis.document?.visibilityState??null});
       if(!s){
         const id=this.adapter.identity?.();
         if(id && id.game===this.game && id.network===this.network && id.character===this.character){
@@ -1525,7 +1555,7 @@
       }
       if(s.game!==this.game || s.network!==this.network || s.self.id!==this.character) { this.stop('Остановлен: клиент или персонаж сменился');return; }
       this.last=s;
-      this.noblesseCleanup?.refresh?.();
+      this.noblesseCleanup?.refresh?.();this.stateCleanup?.refresh?.();
       if(!C.alive(s.self)){this.stop('Остановлен: бишоп погиб');return;}
       this.updateLoss(s,t);
       for(const [k,until] of this.blocked)if(t>=until)this.blocked.delete(k);
@@ -1648,7 +1678,7 @@
       // Re-read positions and the entire healing decision immediately before sending.
       const fresh=this.capture();
       if(!fresh || fresh.game!==this.game || fresh.network!==this.network || fresh.self.id!==this.character || !C.alive(fresh.self))return;
-      if(fresh.cast!==0)return;
+      if(fresh.cast!==0||fresh.nativeBusy===true)return;
       for(const p of fresh.group)p.lossRate=this.loss.get(p.id)?.rate??p.lossRate??0;
       this.refreshActive(fresh);
       this.effects.update(fresh.group);
@@ -1696,6 +1726,7 @@
           return true;
         }
       }
+      if(s.nativeBusy===true)return true;
       if(q.nativeStop===undefined&&t<q.expectedEnd)return true;
       return false;
     }
@@ -1727,9 +1758,9 @@
           this.settling.set(id,{hp,until:t+(this.emergencyCare.has(id)&&C.pct(p.hp,p.maxHp)<=40?EMERGENCY_HP_TIMEOUT:HP_TIMEOUT),minChange,balance});
       }
       this.log(`${SKILLS[q.action.key].name}: индикатор завершён`);
-      if(this.journal.active)this.journal.add('cast-result',{key:q.action.key,targetId:q.action.targetId,outcome:'cast-indicator-ended',elapsedMs:t-(q.requestedAt??t),native:!!q.nativeStart});
+      if(this.journal.active)this.journal.add('cast-result',{key:q.action.key,targetId:q.action.targetId,outcome:'cast-indicator-ended',elapsedMs:t-(q.requestedAt??t),expectedEnd:q.expectedEnd??null,nativeStop:q.nativeStop??null,observedEnd:t,cast:s.cast,nativeIdle:s.nativeIdle??null,native:!!q.nativeStart});
     }
     peek(){try{return this.capture();}catch{return null;}}
   }
-  return {Adapter,Controller,Journal,itemCount,itemCooldown,distance,blessedShotState,shotStatus,readPartyTanks,resolveMainTank,tankStatus,POLL};
+  return {Adapter,Controller,Journal,bossInfo,itemCount,itemCooldown,distance,blessedShotState,shotStatus,readPartyTanks,resolveMainTank,tankStatus,POLL};
 });
