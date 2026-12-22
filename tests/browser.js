@@ -56,6 +56,9 @@ const fs=require('node:fs');const os=require('node:os');const path=require('node
  await panel.getByRole('spinbutton',{name:'Окончание лечения (%) минимум',exact:true}).press('Tab');
  assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('bishop-helper-v01-settings')).finish),94);
  await panel.getByText('Общие настройки',{exact:true}).click();
+ // Native details toggle events are asynchronous; wait for the accordion invariant.
+ await panel.locator('#generalSettings[open]').waitFor({state:'attached',timeout:3000});
+ await panel.locator('#healingSettings:not([open])').waitFor({state:'attached',timeout:3000});
  assert.equal(await panel.locator('#healingSettings').evaluate(el=>el.open),false);
  await panel.getByRole('checkbox',{name:'Следовать за танком или лидером'}).check();
  await panel.getByRole('checkbox',{name:'Сообщать об атаке на бишопа'}).check();
@@ -74,5 +77,6 @@ const fs=require('node:fs');const os=require('node:os');const path=require('node
  if(process.env.BISHOP_SCREENSHOT)await page.screenshot({path:process.env.BISHOP_SCREENSHOT});
  await page.reload();await panel.waitFor();assert.equal(await panel.locator('#toggle').textContent(),'Включить');assert.equal(await panel.locator('#reference').evaluate(el=>el.open),false);assert.equal(await panel.locator('#healingSettings').evaluate(el=>el.open),false);assert(!(await panel.locator('#settingsView').isVisible()));
  assert.deepEqual(errors,[]);console.log('PASS Chromium extension loaded; UI, dry run, healing loop, settings persistence, collapse and safe reload verified on synthetic page.');
+ }catch(error){if(process.env.BISHOP_SCREENSHOT){try{await ctx.pages()[0].screenshot({path:process.env.BISHOP_SCREENSHOT});}catch(e){console.error('Failure screenshot:',e.message);}}throw error;
  }finally{await ctx.close();fs.rmSync(profile,{recursive:true,force:true});}
 })().catch(e=>{console.error(e);process.exitCode=1;});
