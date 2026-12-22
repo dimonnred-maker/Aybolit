@@ -207,14 +207,21 @@ PASS Tank chat: changing leader or roster cancels stale numbers and restarts spa
 PASS Tank chat: roster ordering stays stable, selection works without Noblesse and does not delay healing
 PASS Tank chat: long lists split without truncating names and stop cancels remaining messages
 PASS Tank chat: old choice rejected immediately on changed membership or incomplete roles
+PASS Restore diagnostics reproduce Mos group priority and Dan unsafe forecast; safe tank receives Restore
+PASS Native status update wakes HP without party redraw, handles replaced self and restores methods
+PASS Health wake coalesces burst, synchronous reentrant tick cannot double cast; stale callback after stop ignored
+PASS Unreachable injury does not block boss Mana Burn; reachable injury still preempts it
+PASS Mana Burn missing replies have independent expiry and bounded queue under sustained retries
+PASS Journal persists incrementally after actions, maintains exact state deltas and measures delayed tick
 
-209 checks passed
+215 checks passed
 Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.
-PASS actual 0.1.31 payload: SHA-256 and 0.1.30 -> 0.1.31 startup update
+PASS actual 0.1.32 payload: SHA-256 and 0.1.31 -> 0.1.32 startup update
 PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures
 PASS separate settings view, main-screen collapsed diagnostics, static reference, navigation while running, saved settings and safe reload (DOM mock)
 PASS diagnostic history, selection and actual JSON download (DOM mock)
 PASS JavaScript syntax
-f188bacb9212d6875094de006080764211bddc24dc5408c9cf337a936d766ec9  Aybolit.payload.js
-aa33113150a44cb21414f6a28540e3d929109bab7d1ea40e85f9ca73d2d52e0e  Aybolit.user.js
-Live party chat and real browser integration pending.
+0f7e9cb3ba5fb567dfec25c842eb68e9078b5e128414bfef4f407c8df61f8485  Aybolit.payload.js
+ef85ea915ebca66cedc055ff45706c3594a5326eeb13e9381853269332141c94  Aybolit.user.js
+
+NOT RUN: optional Chromium integration (missing /usr/lib/chromium/chromium); live raid not tested.

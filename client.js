@@ -67,7 +67,7 @@
   const NOBLESSE_REQUEST_TTL=60000, NOBLESSE_CONFIRM_TTL=10000;
   const OATH_ID=49807, OATH_DELAY=5000, OATH_STOP_WAIT=1800;
   const ATTACK_MESSAGE='===МЕНЯ БЬЮТ===';
-  const VERSION='0.1.31';
+  const VERSION='0.1.32';
   const START_MESSAGE='===Бот "Айболит" версия '+VERSION+' активирован===';
   const STOP_MESSAGE='===Бот "Айболит" выключен===';
   const ALERT_INTERVAL=10000, ALERT_MAX_AGE=1000, FOLLOW_STOP_TIMEOUT=30000;
@@ -452,19 +452,28 @@
       // restored exactly, and the 50 ms poll remains the authoritative fallback.
       const clean=[];
       const emit=type=>{try{notify({type});}catch{}};
-      const wnd=n?.ui?.partyWnd;
-      if(typeof wnd?.update==='function')try{
-        const key='update',original=wnd[key],own=Object.getOwnPropertyDescriptor(wnd,key);
-        const snapshot=()=>Array.from(n.community?.partyMembers?.values?.()??[],p=>[p.objectId,p.curHp,p.maxHp,p.curMp].join(':')).join('|');
-        let previous=snapshot();
-        const wrapper=function(...args){
-          const result=original.apply(this,args);
-          try{const current=snapshot();if(current!==previous){previous=current;emit('hp');}}catch{}
-          return result;
-        };
-        wnd[key]=wrapper;
-        if(wnd[key]===wrapper)clean.push(()=>{if(wnd[key]===wrapper){if(own)Object.defineProperty(wnd,key,own);else delete wnd[key];}});
-      }catch{}
+      const snapshot=()=>{
+        const me=n?.actors?.userInfo,actor=n?.actors?.objects?.get?.(me?.objectId);
+        return [me?.objectId,me?.curHp,me?.maxHp,me?.curMp,actor?.curHp,actor?.maxHp,
+          ...Array.from(n.community?.partyMembers?.values?.()??[],p=>[p.objectId,p.curHp,p.maxHp,p.curMp].join(':'))].join('|');
+      };
+      let previous=snapshot();
+      const changed=()=>{const current=snapshot();if(current!==previous){previous=current;emit('hp');}};
+      // Native status events run even when the party window is not redrawn.
+      // Compare only after the original method has applied its local state.
+      for(const [object,key] of [[n?.community,'onStatusUpdate'],[n?.actors,'onUserInfo'],[n?.ui?.partyWnd,'update']]){
+        if(typeof object?.[key]!=='function')continue;
+        try{
+          const original=object[key],own=Object.getOwnPropertyDescriptor(object,key);
+          const wrapper=function(...args){
+            const result=original.apply(this,args);
+            try{changed();}catch{}
+            return result;
+          };
+          object[key]=wrapper;
+          if(object[key]===wrapper)clean.push(()=>{if(object[key]===wrapper){if(own)Object.defineProperty(object,key,own);else delete object[key];}});
+        }catch{}
+      }
       // Watch only existing configurable writable own data fields. Never
       // replace native accessor descriptors or send a command from a setter.
       const watch=(object,key,type)=>{
@@ -472,7 +481,7 @@
           const d=Object.getOwnPropertyDescriptor(object,key);
           if(!d?.configurable||!d.writable||!Object.hasOwn(d,'value'))return;
           let value=d.value;
-          const get=()=>value,set=next=>{const changed=next!==value;value=next;if(changed)emit(type);};
+          const get=()=>value,set=next=>{const changed=next!==value;value=next;if(changed){try{if(type==='hp')previous=snapshot();emit(type);}catch{}}};
           Object.defineProperty(object,key,{configurable:true,enumerable:d.enumerable,get,set});
           clean.push(()=>{if(Object.getOwnPropertyDescriptor(object,key)?.get===get)Object.defineProperty(object,key,{...d,value});});
         }catch{}
@@ -571,14 +580,19 @@
       for(const k of Object.keys(after))journalDiff(before[k],after[k],path.concat(k),changes);
     }else changes.push([path,after]);
   }
-  function encodeJournalChunk(events){
-    let previous=null;
-    return JSON.stringify({v:1,events:events.map(e=>{
-      if(e.type!=='state')return e;
-      const changes=[];if(previous)journalDiff(previous,e,[],changes);
-      const delta={d:changes};const result=previous&&JSON.stringify(delta).length<JSON.stringify(e).length?delta:e;
-      previous=e;return result;
-    })});
+  function appendJournalChunk(cache,events,start){
+    if(!cache||cache.start!==start)cache={start,encoded:[],previous:null};
+    for(let i=cache.encoded.length;i<events.length;i++){
+      const e=events[i];let result=e;
+      if(e.type==='state'){
+        const changes=[];if(cache.previous)journalDiff(cache.previous,e,[],changes);
+        const delta={d:changes};
+        if(cache.previous&&JSON.stringify(delta).length<JSON.stringify(e).length)result=delta;
+        cache.previous=e;
+      }
+      cache.encoded.push(JSON.stringify(result));
+    }
+    return cache;
   }
   function decodeJournalChunk(raw){
     const chunk=JSON.parse(raw||'[]');if(Array.isArray(chunk))return chunk;
@@ -602,7 +616,7 @@
   }
   class Journal {
     constructor(storage){
-      this.storage=storage;this.active=false;this.data=null;this.lastSample=-Infinity;this.lastFingerprint=null;this.lastStateAt=-Infinity;this.persisted=0;this.storageError=false;this.storageErrorReason=null;
+      this.storage=storage;this.encodedChunk=null;this.flushDue=false;this.flushMs=null;this.active=false;this.data=null;this.lastSample=-Infinity;this.lastFingerprint=null;this.lastStateAt=-Infinity;this.persisted=0;this.storageError=false;this.storageErrorReason=null;
       this.id=null;this.sequence=0;this.archive=new Map();this.limit=10;this.revision=0;
     }
     storageFailed(error){
@@ -641,13 +655,13 @@
     detach(){
       if(this.active)this.end('interrupted');
       if(this.data&&this.storageError)this.archive.set(this.id,this.data);
-      this.data=null;this.id=null;this.persisted=0;this.active=false;this.storageError=false;this.storageErrorReason=null;this.revision++;
+      this.encodedChunk=null;this.flushDue=false;this.flushMs=null;this.data=null;this.id=null;this.persisted=0;this.active=false;this.storageError=false;this.storageErrorReason=null;this.revision++;
     }
     clear(){
       const st=this.store;
       this.storageError=false;this.storageErrorReason=null;
       try{if(st){for(let i=st.length-1;i>=0;i--){const k=st.key(i);if(k===this.key||k?.startsWith(this.key+':')||k===this.legacyKey||k?.startsWith(this.legacyKey+':'))st.removeItem(k);}}}catch(e){this.storageFailed(e);}
-      this.archive.clear();this.data=null;this.id=null;this.persisted=0;this.active=false;this.revision++;
+      this.archive.clear();this.encodedChunk=null;this.flushDue=false;this.flushMs=null;this.data=null;this.id=null;this.persisted=0;this.active=false;this.revision++;
     }
     start(settings,character,dry,partial){
       this.detach();this.sequence=Math.max(this.sequence,...this.list().map(x=>x.sequence??0))+1;
@@ -665,20 +679,23 @@
       this.data.events.push(JSON.parse(JSON.stringify({time:new Date().toISOString(),type,...data})));
     }
     flush(){
-      if(!this.data||this.storageError||this.persisted===this.data.events.length)return;
+      if(!this.data||this.storageError||this.persisted===this.data.events.length){this.flushDue=false;return;}
+      const started=nowDefault();
       try{
         const st=this.store;if(!st)throw new Error('storage unavailable');
         const entries=this.data.events,key=this.sessionKey(this.id);
         // Only rewrite the current unfinished chunk, never the entire session.
-        for(let i=Math.floor(this.persisted/64)*64;i<entries.length;i+=64)
-          st.setItem(key+':'+Math.floor(i/64),encodeJournalChunk(entries.slice(i,i+64)));
+        for(let i=Math.floor(this.persisted/64)*64;i<entries.length;i+=64){
+          this.encodedChunk=appendJournalChunk(this.encodedChunk,entries.slice(i,i+64),i);
+          st.setItem(key+':'+Math.floor(i/64),'{"v":1,"events":['+this.encodedChunk.encoded.join(',')+']}');
+        }
         st.setItem(key,JSON.stringify(this.meta(this.data)));
         this.persisted=entries.length;
       }catch(e){
         this.storageFailed(e);
         // Keep the last fully committed count, never claim the unpersisted tail survived F5.
         try{const meta=this.readMeta(this.id);if(meta)this.store.setItem(this.sessionKey(this.id),JSON.stringify({...meta,storageError:true,storageErrorReason:this.storageErrorReason}));}catch{}
-      }
+      }finally{this.flushMs=nowDefault()-started;this.flushDue=false;}
     }
     end(reason){
       if(!this.active)return;
@@ -692,18 +709,18 @@
       const state={
         thresholds:c.config,active:[...c.active],emergencyCare:[...c.emergencyCare],settling:[...c.settling.keys()],blocked:[...c.blocked],
         group:s.group.map(p=>({id:p.id,name:p.name,hp:p.hp,maxHp:p.maxHp,mp:p.mp,maxMp:p.maxMp,distance:p.distance,dead:p.dead,corpse:!!p.corpse,celestial:p.celestial??null,noblesse:p.noblesse??null,lossRate:p.lossRate??0,effects:p.effects??null,unrecognizedDebuffs:p.unrecognizedDebuffs??null,magicBlocked:!!p.magicBlocked})),
-        skills:Object.fromEntries(Object.entries(s.skills).map(([k,v])=>[k,{level:v.level,ready:v.ready,cooldown:v.cooldown,mp:v.mp,time:v.time}])),
+        skills:Object.fromEntries(Object.entries(s.skills).map(([k,v])=>[k,{level:v.level,ready:v.ready,cooldown:v.cooldown,mp:v.mp,time:v.time,range:v.range??null,heal:v.heal??null}])),
         resources:{ore:s.ore,holyWater:s.holyWater,potions:s.potions,potionCooldown:s.potionCooldown,shots:s.shots},
         target:s.target,cast:s.cast,phase:c.pending?.phase??null,pending:c.pending?.action?.key??null,potionPending:!!c.potionPending,
         noblesse:c.noblesseDiagnostic(s,t,decision),nativeObserver:!!c.skillCleanup,stateObserver:!!c.stateCleanup,nativeCast:!!c.pending?.nativeStart,visibility:globalThis.document?.visibilityState??null,tickGap:c.tickGap??null,
         decision:decision?{key:decision.key,targetId:decision.targetId,reason:decision.reason,affected:decision.affected}:null,
         follow:f?{leaderId:f.leaderId,distance:f.distance,available:f.leaderAvailable,following:f.followingLeader,otherActor:!!f.desiredActor&&!f.followingLeader,moving:f.locomotion,teleporting:f.teleporting,suspended:!!c.followRun?.suspended}:null,
-        silence:c.silenceDiagnostic(s,t,decision),majorGuardMs:Math.max(0,c.majorReadyAt-t),
+        silence:c.silenceDiagnostic(s,t,decision),restore:c.restoreDiagnostic(s,decision),majorGuardMs:Math.max(0,c.majorReadyAt-t),
         raid:c.raid?{boss:s.boss,shieldWanted:!!c.raid.shieldWanted,depleted:c.raid.depleted,lastBurn:finite(c.raid.lastBurn)?c.raid.lastBurn:null,waitingResult:c.burnWaiting(t),burnBlockers:c.burnBlockers(s,t,decision),mightBlockers:c.mightBlockers(s,decision)}:null,resurrectionWait:[...c.resWait],mainTank:resolveMainTank(s.tankRoster,c.tankName),oath:s.oath,oathPhase:c.oathCast?.phase??c.oathQueue?.phase??null,status:c.status
       };
       const fingerprint=JSON.stringify({...state,tickGap:undefined});
       if(fingerprint!==this.lastFingerprint||t-this.lastStateAt>=15000){this.lastFingerprint=fingerprint;this.lastStateAt=t;this.add('state',{t,...state});}
-      this.flush();
+      this.flushDue=true;
     }
     export(id){
       id=id??this.list()[0]?.id;
@@ -726,12 +743,12 @@
       this.running=false;this.dry=false;this.active=new Set();this.emergencyCare=new Set();this.settling=new Map();this.blocked=new Map();this.loss=new Map();
       this.followRun=null;this.followStop=null;this.followStopTimer=null;this.autoTimer=true;
       this.oathCleanup=null;this.oathToken=null;this.oathQueue=null;this.oathCast=null;this.oathSeen=null;
-      this.skillCleanup=null;this.skillToken=null;this.stateCleanup=null;this.wakeToken=null;this.lastTick=null;this.tickGap=null;
+      this.skillCleanup=null;this.skillToken=null;this.stateCleanup=null;this.wakeToken=null;this.lastTick=null;this.tickGap=null;this.tickBusy=false;this.tickWorkMs=null;this.captureMs=null;this.wakeSource=null;
       this.hitCleanup=null;this.hitToken=null;this.hitPending=null;this.lastHit=-Infinity;this.lastAlert=-Infinity;this.dotSample=null;this.balanceUntil=-Infinity;
       this.tankName='';this.tankVote=null;this.tankChatNext=-Infinity;this.tankVoteConfirm=null;this.tankConfirmedId=null;this.tankConfirmNext=-Infinity;
       this.startNoticeSent=false;this.startNoticeNext=-Infinity;this.potionPending=null;
       this.noblesseQueue=new Map();this.noblesseCleanup=null;this.noblesseToken=null;
-      this.raid=null;this.raidNoticesPending=[];this.burnTicket=null;this.burnCleanup=null;this.burnHookNext=-Infinity;this.majorReadyAt=-Infinity;this.resWait=new Map();this.resourceNotices=new Map();this.journal=new Journal();this.pending=null;this.last=null;this.shotRequests=new Map();this.shotNotice='';this.logs=[];this.status='Остановлен';this.timer=null;this.errors=0;
+      this.raid=null;this.raidNoticesPending=[];this.burnTicket=null;this.burnSerial=0;this.burnCleanup=null;this.burnHookNext=-Infinity;this.majorReadyAt=-Infinity;this.resWait=new Map();this.resourceNotices=new Map();this.journal=new Journal();this.pending=null;this.last=null;this.shotRequests=new Map();this.shotNotice='';this.logs=[];this.status='Остановлен';this.timer=null;this.errors=0;
     }
     log(line) { if(this.journal.active)this.journal.add('event',{line}); }
     setConfig(settings) {
@@ -851,11 +868,11 @@
       this.effects=new C.Effects();this.prayerDue=0;this.running=true;this.dry=dry;this.game=s.game;this.network=s.network;this.character=s.self.id;this.active=new Set();this.emergencyCare.clear();this.loss.clear();this.blocked.clear();this.settling.clear();this.pending=null;this.errors=0;this.last=s;this.logs=[];this.shotRequests.clear();this.shotNotice='';
       this.tankVote=null;this.tankChatNext=-Infinity;this.tankVoteConfirm=null;this.tankConfirmedId=null;this.tankConfirmNext=-Infinity;
       this.startNoticeSent=false;this.startNoticeNext=-Infinity;this.potionPending=null;
-      this.raid=null;this.raidNoticesPending=[];this.burnTicket=null;this.majorReadyAt=-Infinity;this.balanceUntil=-Infinity;this.resWait.clear();this.resourceNotices.clear();this.journal.detach();
+      this.raid=null;this.raidNoticesPending=[];this.burnTicket=null;this.burnSerial=0;this.majorReadyAt=-Infinity;this.balanceUntil=-Infinity;this.resWait.clear();this.resourceNotices.clear();this.journal.detach();
       if(this.settings.diagnosticLog)this.journal.start(this.settings,this.character,dry,false);
       this.log(dry?'Симуляция: команды не отправляются':'Лечение включено');
       this.status=dry?'Симуляция':'Активен';
-      this.lastTick=null;this.tickGap=null;this.syncSkillHook();this.syncStateHook();this.syncHitHook();this.syncOathHook();this.syncBurnHook();this.syncNoblesseHook();
+      this.lastTick=null;this.tickGap=null;this.tickBusy=false;this.tickWorkMs=null;this.captureMs=null;this.wakeSource=null;this.syncSkillHook();this.syncStateHook();this.syncHitHook();this.syncOathHook();this.syncBurnHook();this.syncNoblesseHook();
       if(autoTimer){
         this.timer=setInterval(()=>this.tick(),POLL);
         this.resumeWake=()=>this.queueWake();
@@ -878,11 +895,11 @@
       this.pending=null;this.potionPending=null;this.settling.clear();this.active.clear();this.emergencyCare.clear();this.blocked.clear();this.status=reason;this.log(reason);if(wasRunning)this.journal.end(reason);
       if(this.followStop&&this.autoTimer&&!this.followStopTimer)this.followStopTimer=setInterval(()=>this.drainFollowStop(),POLL);
     }
-    queueWake(){
+    queueWake(source='event'){
       const token=this.wakeToken;
       if(!this.autoTimer||!this.running||!token||token.queued)return;
       token.queued=true;
-      queueMicrotask(()=>{token.queued=false;if(this.running&&this.wakeToken===token)this.tick();});
+      queueMicrotask(()=>{token.queued=false;if(this.running&&this.wakeToken===token)this.tick(source);});
     }
     syncStateHook(){
       this.detachStateHook();
@@ -895,7 +912,7 @@
         // a pending selection, and HP events wake idle/selection decisions.
         if(e.type==='target'&&this.pending?.phase!=='target')return;
         if(e.type==='hp'&&this.pending&&this.pending.phase!=='target')return;
-        this.queueWake();
+        this.queueWake(e.type);
       });}catch{this.stateCleanup=null;}
     }
     detachStateHook(){
@@ -941,37 +958,54 @@
         // A delayed but real cast invalidates the earlier lack-of-start backoff.
         if(!matched)this.blocked.delete('manaBurn:'+e.targetId);
       }
-      // Same-boss results can arrive late; retry without waiting the entire
-      // correlation window. Different-boss overlaps are never evidence of zero.
-      const prior=this.burnTicket&&t<=this.burnTicket.until?this.burnTicket:null;
-      const ambiguous=!!prior&&(prior.ambiguous||prior.targetId!==e.targetId||prior.raid!==r);
-      this.burnTicket={raid:ambiguous?null:r,targetId:e.targetId,
-        retryAt:t+e.duration+BURN_RETRY_GRACE,
-        until:Math.max(t+e.duration+BURN_RESULT_WINDOW,prior?.until??0),
-        outstanding:(prior?.outstanding??0)+1,ambiguous,timedOut:false};
-      if(this.journal.active)this.journal.add('mana-burn-start',{targetId:e.targetId,tracked:!!r,matched,ambiguous});
+      // A server message has no cast or target ID. Keep independent bounded
+      // tickets, never extend the life of earlier missing replies on retry.
+      this.expireBurnTickets(t);
+      const tickets=this.burnTicket??[];
+      const ambiguous=tickets.some(q=>q.ambiguous||q.targetId!==e.targetId||q.raid!==r);
+      if(ambiguous)for(const q of tickets)q.ambiguous=true;
+      const ticket={id:++this.burnSerial,raid:r,targetId:e.targetId,at:t,
+        retryAt:t+e.duration+BURN_RETRY_GRACE,until:t+e.duration+BURN_RESULT_WINDOW,ambiguous,timedOut:false};
+      tickets.push(ticket);this.burnTicket=tickets;
+      if(this.journal.active)this.journal.add('mana-burn-start',{castId:ticket.id,targetId:e.targetId,tracked:!!r,matched,ambiguous});
+    }
+    expireBurnTickets(t){
+      if(!this.burnTicket)return;
+      this.burnTicket=this.burnTicket.filter(q=>{
+        if(t>=q.retryAt&&!q.timedOut){
+          q.timedOut=true;
+          if(this.journal.active)this.journal.add('mana-burn-result-timeout',{castId:q.id,provisional:true,bossId:q.raid?.bossId??null,targetId:q.targetId,elapsedMs:t-q.at});
+        }
+        if(t<q.until)return true;
+        if(this.journal.active)this.journal.add('mana-burn-result-expired',{castId:q.id,targetId:q.targetId,reason:'no-correlated-result'});
+        return false;
+      });
+      if(!this.burnTicket.length)this.burnTicket=null;
     }
     burnWaiting(t){
-      const q=this.burnTicket;
-      return !!q&&t<q.until&&(q.ambiguous||q.raid!==this.raid||!q.raid||t<q.retryAt);
+      return (this.burnTicket??[]).some(q=>t<q.until&&(q.ambiguous||q.raid!==this.raid||!q.raid||t<q.retryAt));
     }
     detachBurnHook(){try{this.burnCleanup?.();}catch{}this.burnCleanup=null;this.burnTicket=null;}
     syncBurnHook(preserve=false){
-      const ticket=preserve?this.burnTicket:null;
-      this.detachBurnHook();this.burnTicket=ticket;this.burnHookNext=this.now()+1000;
+      const tickets=preserve?this.burnTicket:null;
+      this.detachBurnHook();this.burnTicket=tickets;this.burnHookNext=this.now()+1000;
       if(this.dry||!this.adapter.observeBurnResults)return;
       try{this.burnCleanup=this.adapter.observeBurnResults(this.network,m=>{
-        const ticket=this.burnTicket,t=this.now(),value=m.params?.[0];
+        const t=this.now(),value=m.params?.[0];
         const amount=typeof value==='number'||typeof value==='string'&&/^\d+$/.test(value)?Number(value):NaN;
-        const reason=!ticket?'no-cast':ticket.ambiguous?'ambiguous':t>ticket.until?'expired':!Number.isSafeInteger(amount)||amount<0?'invalid-amount':!ticket.raid||ticket.raid!==this.raid?'different-target':null;
+        this.expireBurnTickets(t);
+        const tickets=this.burnTicket??[],ticket=tickets[0];
+        const candidates=tickets.map(q=>q.id),valid=Number.isSafeInteger(amount)&&amount>=0;
+        const reason=!ticket?'no-cast':!valid?'invalid-amount':ticket.ambiguous?'ambiguous':!ticket.raid||ticket.raid!==this.raid?'different-target':null;
+        // Only well-formed replies consume a slot. FIFO is bookkeeping, not
+        // proof of which cast succeeded. Any cross-target overlap is quarantined.
+        if(ticket&&valid){tickets.shift();if(!tickets.length)this.burnTicket=null;}
         if(reason){
-          if(this.journal.active)this.journal.add('mana-burn-result-ignored',{reason,targetId:ticket?.targetId??null});
-          if(reason==='different-target'&&--ticket.outstanding<=0)this.burnTicket=null;
+          if(this.journal.active)this.journal.add('mana-burn-result-ignored',{reason,castId:ticket?.id??null,targetId:ticket?.targetId??null});
           return;
         }
-        if(--ticket.outstanding<=0)this.burnTicket=null;
         if(amount===0)ticket.raid.depleted=true;
-        if(this.journal.active)this.journal.add('mana-burn-result',{bossId:ticket.raid.bossId,amount,late:t>=ticket.retryAt});
+        if(this.journal.active)this.journal.add('mana-burn-result',{bossId:ticket.raid.bossId,amount,castId:ticket.id,candidateIds:candidates,correlation:candidates.length>1?'same-target-window':'single-window',late:candidates.length===1?t>=ticket.retryAt:null});
         this.queueWake();
       });}catch{}
     }
@@ -1073,14 +1107,7 @@
         this.syncBurnHook(true);
         if(this.journal.active)this.journal.add('mana-burn-hook-refresh',{available:!!this.burnCleanup});
       }
-      if(this.burnTicket){
-        const q=this.burnTicket;
-        if(t>=q.retryAt&&!q.timedOut){
-          q.timedOut=true;
-          if(this.journal.active)this.journal.add('mana-burn-result-timeout',{bossId:q.raid?.bossId??null,outstanding:q.outstanding});
-        }
-        if(t>=q.until)this.burnTicket=null;
-      }
+      this.expireBurnTickets(t);
       for(const [id,until] of this.resWait){const p=s.group.find(p=>p.id===id);if(!p||C.alive(p)||t>=until)this.resWait.delete(id);}
       if(this.raid){
         const choice=resolveMainTank(s.tankRoster,this.tankName);
@@ -1094,6 +1121,21 @@
       if(this.dry||!s.inParty)return false;
       try{if(this.adapter.sendPartyAlert?.(s,msg)){this.log('Чат группы: '+msg);return true;}}catch{}
       return false;
+    }
+    restoreDiagnostic(s,decision){
+      return s.group.filter(p=>C.alive(p)&&C.pct(p.hp,p.maxHp)<this.config.finish&&
+        (this.active.has(p.id)||C.pct(p.hp,p.maxHp)<=this.config.start)).map(p=>{
+        const k=s.skills.restore,plan=C.restorePlan(s,p,this.config,this.emergencyCare.has(p.id)),blockers=[...plan.blockers];
+        if(!C.inRange(p,Math.min(this.config.singleRange,k?.range??Infinity)))blockers.push('distance');
+        if(!this.config.skills.restore||!k?.level)blockers.push('disabled-or-unknown');
+        if(!k?.ready)blockers.push('cooldown');
+        if(s.self.mp<(k?.mp??0))blockers.push('mp');
+        if(this.settling.has(p.id))blockers.push('settling');
+        if(this.blocked.has('restore:*')||this.blocked.has('restore:'+p.id)||this.blocked.has('target:'+p.id))blockers.push('backoff');
+        if(decision&&(decision.key!=='restore'||decision.targetId!==p.id))blockers.push('priority:'+decision.key);
+        if(this.pending||s.cast>0)blockers.push('busy');
+        return {id:p.id,...plan,blockers};
+      });
     }
     silenceDiagnostic(s,t,decision){
       return s.group.flatMap(p=>{
@@ -1126,7 +1168,7 @@
       if(this.burnWaiting(t))why.push('waiting-result');
       if(r.depleted&&t-r.lastBurn<MANA_BURN_INTERVAL)why.push('maintenance-interval');
       if(decision&&decision.key!=='manaBurn')why.push('priority:'+decision.key);
-      if(this.active.size||this.settling.size)why.push('healing-cycle');
+      if(this.hasReachableCare(s))why.push('healing-cycle');
       if(s.cast>0||this.pending)why.push('cast-or-selection');
       if(s.self.magicBlocked||this.effects.for(s.self).some(e=>['silence','doom','fear','paralysis'].includes(e.category)))why.push('magic-blocked');
       return why;
@@ -1141,7 +1183,7 @@
       if(this.blocked.has('mightOfHeaven:'+r.bossId)||this.blocked.has('target:'+r.bossId))why.push('backoff');
       if(!C.alive(s.group.find(p=>p.id===r.tankId)))why.push('support-target-not-alive');
       if(decision&&decision.key!=='mightOfHeaven')why.push('priority:'+decision.key);
-      if(this.active.size||this.settling.size)why.push('healing-cycle');
+      if(this.hasReachableCare(s))why.push('healing-cycle');
       if(s.cast>0||this.pending)why.push('cast-or-selection');
       if(s.self.magicBlocked||this.effects.for(s.self).some(e=>['silence','doom','fear','paralysis'].includes(e.category)))why.push('magic-blocked');
       return why;
@@ -1167,27 +1209,37 @@
       this.raidNoticesPending=this.raidNoticesPending.filter(q=>t<q.until&&!send(q.raid));
       if(this.raid)send(this.raid);
     }
+    hasReachableCare(s){
+      const range=this.config.skills.group?Math.max(this.config.singleRange,this.config.groupRange):this.config.singleRange;
+      return this.settling.size>0||s.group.some(p=>C.inRange(p,range)&&C.pct(p.hp,p.maxHp)<this.config.finish&&
+        (this.active.has(p.id)||this.effects.stabilize.has(p.id)||C.pct(p.hp,p.maxHp)<=this.config.start));
+    }
     choose(s,t){
       const normal=C.chooseAction(s,this.active,this.config,new Set(this.blocked.keys()),new Set(this.settling.keys()),this.effects,t,this.prayerDue,this.emergencyCare);
       if(normal&&normal.key!=='prayer')return normal;
       if(s.self.magicBlocked||this.effects.for(s.self).some(e=>['silence','doom','fear','paralysis'].includes(e.category)))return null;
-      if(this.settling.size||s.group.some(p=>C.alive(p)&&C.pct(p.hp,p.maxHp)<this.config.finish&&(this.active.has(p.id)||this.effects.stabilize.has(p.id)||C.pct(p.hp,p.maxHp)<=this.config.start)))return normal;
+      if(this.hasReachableCare(s))return normal;
+      // Preserve the conservative resurrection/Noblesse rule for remote
+      // injured members; only raid support may proceed without a reachable heal.
+      const remoteCare=s.group.some(p=>C.alive(p)&&C.pct(p.hp,p.maxHp)<this.config.finish&&
+        (this.active.has(p.id)||this.effects.stabilize.has(p.id)||C.pct(p.hp,p.maxHp)<=this.config.start));
+      if(remoteCare&&!this.raid)return normal;
       const ready=(k,id)=>this.config.skills[k]&&s.skills[k]?.ready===true&&s.self.mp>=s.skills[k].mp&&!this.blocked.has(k+':'+(id??'*'))&&(id==null||!this.blocked.has('target:'+id));
       const range=k=>s.skills[k]?.range??SKILLS[k].range;
       const action=(key,targetId,affected=[])=>({key,skillId:SKILLS[key].id,type:'support',targetId,affected,reason:SKILLS[key].name});
       const tankId=resolveMainTank(s.tankRoster,this.tankName).tank?.id;
       const corpses=s.group.filter(p=>!p.self&&p.corpse===true&&p.hp===0&&finite(p.distance)&&!this.resWait.has(p.id)).sort((a,b)=>(b.id===tankId)-(a.id===tankId)||a.distance-b.distance);
       const mass=corpses.filter(p=>p.distance<=750);
-      if(mass.length>=3&&ready('massResurrection',null))return action('massResurrection',null,mass.map(p=>p.id));
+      if(!remoteCare&&mass.length>=3&&ready('massResurrection',null))return action('massResurrection',null,mass.map(p=>p.id));
       const dead=corpses.find(p=>p.distance<=range('resurrection')&&ready('resurrection',p.id));
-      if(dead)return action('resurrection',dead.id,[dead.id]);
+      if(!remoteCare&&dead)return action('resurrection',dead.id,[dead.id]);
       const r=this.raid,tank=s.group.find(p=>p.id===r?.tankId);
       if(r&&s.boss?.id===r.bossId&&C.alive(tank)){
-        if(r.shieldWanted&&tank.celestial===false&&ready('celestial',tank.id)&&C.inRange(tank,range('celestial')))return action('celestial',tank.id);
+        if(!remoteCare&&r.shieldWanted&&tank.celestial===false&&ready('celestial',tank.id)&&C.inRange(tank,range('celestial')))return action('celestial',tank.id);
       }
       if(normal)return normal;
       // Only a live, explicitly requested and unbuffed member is eligible.
-      if(s.skills.noblesse?.level>0&&s.ore>=5&&s.self.mp>=69){
+      if(!remoteCare&&s.skills.noblesse?.level>0&&s.ore>=5&&s.self.mp>=69){
         for(const [id,q] of this.noblesseQueue){
           const p=s.group.find(p=>p.id===id&&!p.self);
           if(q.phase==='queued'&&t<q.until&&ready('noblesse',id)&&this.noblesseTarget(s,p))return action('noblesse',id);
@@ -1447,13 +1499,17 @@
         p.lossRate=v.rate;this.loss.set(p.id,v);
       }
     }
-    tick() {
-      if(!this.running)return;
+    tick(source='poll') {
+      if(!this.running||this.tickBusy)return;
+      this.tickBusy=true;this.wakeSource=source;const started=nowDefault();
       try { this.step(); } catch(e) { if(this.journal.active)this.journal.add('error',{name:String(e?.name??'Error'),message:String(e?.message??e).replace(/https?:\/\/[^\s]+/g,'[url]').slice(0,500)});this.stop('Остановлен: ошибка клиента'); }
+      finally{this.tickWorkMs=nowDefault()-started;try{if(this.journal.flushDue)this.journal.flush();}finally{this.tickBusy=false;}}
     }
     step() {
-      const t=this.now(), s=this.capture();
+      const t=this.now(), captureStart=nowDefault(), s=this.capture();
+      this.captureMs=nowDefault()-captureStart;
       this.tickGap=this.lastTick===null?null:t-this.lastTick;this.lastTick=t;
+      if(this.journal.active&&this.tickGap>=1000)this.journal.add('tick-delay',{gapMs:this.tickGap,previousWorkMs:this.tickWorkMs,previousFlushMs:this.journal.flushMs,captureMs:this.captureMs,source:this.wakeSource,visibility:globalThis.document?.visibilityState??null});
       if(!s){
         const id=this.adapter.identity?.();
         if(id && id.game===this.game && id.network===this.network && id.character===this.character){

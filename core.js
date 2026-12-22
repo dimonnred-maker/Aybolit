@@ -93,6 +93,17 @@
     }
     return next;
   }
+  function restorePlan(s,p,c,urgent){
+    const deficit=Math.max(0,p.maxHp-p.hp),heal=Math.min(deficit,p.maxHp*0.30);
+    const major=s.skills.major?.heal??SKILLS.major.heal;
+    const projected=p.hp-(p.lossRate||0)*Math.max(1,s.skills.restore?.time??SKILLS.restore.time)/1000;
+    const blockers=[];
+    if(urgent)blockers.push('emergency');
+    if(deficit<p.maxHp*c.restoreDeficit/100)blockers.push('deficit');
+    if(projected<=p.maxHp*c.emergency/100)blockers.push('forecast');
+    if(heal<=major)blockers.push('not-more-than-major');
+    return {heal,major,projected,blockers};
+  }
   function choose(s, active, c, blocked = new Set(), settling = new Set(), emergencyCare = updateEmergency(s?.group??[],new Set(),c,active)) {
     if (!s || !alive(s.self)) return null;
     const group = s.group.filter(alive);
@@ -157,15 +168,12 @@
     // remain eligible, and the controller bounds the wait.
     if(groupAll.some(p=>need(p)&&urgent(p)&&settling.has(p.id)&&hpct(p)<=40))return null;
     for (const p of ranked.filter(need)) {
-      const restore = Math.min(deficit(p),p.maxHp*0.30);
-      const enoughTime = p.hp - (p.lossRate||0)*time('restore')/1000 > p.maxHp*c.emergency/100;
-      if (!urgent(p) && deficit(p)>=p.maxHp*c.restoreDeficit/100 && enoughTime && ready('restore',p) &&
-          restore > (data('major')?.heal ?? SKILLS.major.heal))
+      if (!restorePlan(s,p,c,urgent(p)).blockers.length && inRange(p,Math.min(c.singleRange,data('restore')?.range??Infinity)) && ready('restore',p))
         return action('restore',p,'Выгодное процентное восстановление');
       if (urgent(p) && ready('battle',p)) return action('battle',p,'Критически низкое HP');
       if (ready('major',p)) return action('major',p,'Долечивание до целевого HP');
       // Restore fallback also works if ore or normal heals are not available.
-      if (p.hp-(p.lossRate||0)*time('restore')/1000>p.maxHp*0.1 && deficit(p)>=p.maxHp*c.restoreDeficit/100 && ready('restore',p))
+      if (p.hp-(p.lossRate||0)*time('restore')/1000>p.maxHp*0.1 && deficit(p)>=p.maxHp*c.restoreDeficit/100 && inRange(p,Math.min(c.singleRange,data('restore')?.range??Infinity)) && ready('restore',p))
         return action('restore',p,'Обычные хилы недоступны');
     }
     if(groupAll.some(p=>need(p)&&!settling.has(p.id)&&hpct(p)<30)&&ready('group'))return action('group',null,'Экстренный массовый хил: одиночный недоступен',groupAll);
@@ -277,5 +285,5 @@
     return c.potion && alive(s?.self) && s.self.maxMp>0 && pct(s.self.mp,s.self.maxMp)<=c.potionMp &&
       s.potions>0 && s.potionCooldown===0;
   }
-  return {ITEMS,SKILLS,DEFAULTS,RANGE_KEYS,config,sampleThreshold,cycleConfig,pct,alive,inRange,updateActive,updateEmergency,choose,potionNeeded,classify,Effects,chooseAction,CATEGORIES};
+  return {ITEMS,SKILLS,DEFAULTS,RANGE_KEYS,config,sampleThreshold,cycleConfig,pct,alive,inRange,updateActive,updateEmergency,restorePlan,choose,potionNeeded,classify,Effects,chooseAction,CATEGORIES};
 });

@@ -822,7 +822,7 @@ test('Startup chat once per session, on joining party, never in dry run or solo'
  const f=fake(snapshot(undefined,{inParty:false}));const messages=[];
  f.a.sendPartyAlert=(_,msg)=>{messages.push(msg);return true;};
  f.ctrl.start(false,false);f.step();assert.deepEqual(messages,[]);
- f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.31 активирован===']);
+ f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.32 активирован===']);
  f.ctrl.stop();f.ctrl.stop();assert.equal(messages.at(-1),'===Бот "Айболит" выключен===');assert.equal(messages.length,2);
  f.ctrl.start(true,false);f.step();assert.equal(messages.length,2);
  f.ctrl.stop();f.ctrl.start(false,false);f.step();assert.equal(messages.length,3);
@@ -1640,5 +1640,74 @@ test('Tank chat: old choice rejected immediately on changed membership or incomp
  f.n.community.partyMembers.set(40,extra);f.number('2');assert.equal(f.ctrl.tankName,'');
  f.step();f.n.community.partyMembers.delete(40);f.step(2000);assert.equal(f.log.at(-1),'===Обнаружено несколько танков===');
  f.step(2000);f.step(2000);f.n.ui.partyWnd.rows.delete(f.row2);f.number('2');assert.equal(f.ctrl.tankName,'');
+});
+// v0.1.32: replay critical states and exercise bounded correlation.
+test('Restore diagnostics reproduce Mos group priority and Dan unsafe forecast; safe tank receives Restore',()=>{
+ const c=C.config({...conf,restoreDeficit:35,restoreDeficitMax:35});
+ const tank=person(2,8619,14626,{lossRate:707.26}),dan=person(3,3500,5668);
+ const s=snapshot([person(1,4820,4820),tank,dan]);s.skills.restore.time=2282.54;
+ assert.equal(decide(s,new Set(),c).key,'group');
+ s.group.pop();assert.equal(decide(s,new Set(),c).key,'restore');
+ tank.distance=500;s.skills.restore.range=400;assert.equal(decide(s,new Set(),c).key,'major');
+ const d=snapshot([person(1,4820,4820),person(3,2737,5668,{lossRate:424.77})]);d.skills.restore.time=2282.54;
+ assert(C.restorePlan(d,d.group[1],c,false).blockers.includes('forecast'));
+ assert.equal(decide(d,new Set(),c).key,'major');
+ const f=fake(d,c);f.ctrl.start(false,false);f.ctrl.refreshActive(d);
+ const diag=f.ctrl.restoreDiagnostic(d,f.ctrl.choose(d,0));assert(diag[0].blockers.includes('forecast'));assert(diag[0].blockers.includes('priority:major'));
+});
+test('Native status update wakes HP without party redraw, handles replaced self and restores methods',()=>{
+ const seen=[],party={objectId:2,curHp:100,maxHp:100,curMp:100};
+ const actors={userInfo:{objectId:1,curHp:100},onUserInfo(next){this.userInfo=next;return 7;}};
+ const community={partyMembers:new Map([[2,party]]),onStatusUpdate(hp){party.curHp=hp;return 42;}};
+ const a=new Adapter(),original=community.onStatusUpdate,origUser=actors.onUserInfo;
+ const cleanup=a.observeState({actors,community},e=>seen.push(e.type));
+ assert.equal(community.onStatusUpdate(80),42);community.onStatusUpdate(80);
+ assert.equal(actors.onUserInfo({objectId:1,curHp:70}),7);
+ assert.deepEqual(seen,['hp','hp']);cleanup();
+ assert.equal(community.onStatusUpdate,original);assert.equal(actors.onUserInfo,origUser);community.onStatusUpdate(60);assert.equal(seen.length,2);
+});
+test('Health wake coalesces burst, synchronous reentrant tick cannot double cast; stale callback after stop ignored',()=>{
+ const f=fake(snapshot()),queue=[],original=globalThis.queueMicrotask;let notify;
+ f.a.observeState=(_,fn)=>{notify=fn;return ()=>{};};
+ globalThis.queueMicrotask=fn=>queue.push(fn);
+ try{
+  f.ctrl.start(false,false);f.ctrl.autoTimer=true;
+  f.s.group[1].hp=3600;
+  f.a.cast=(_,id)=>{f.requests.push(['cast',id]);f.ctrl.tick('reentrant');};
+  notify({type:'hp'});notify({type:'hp'});assert.equal(queue.length,1);queue.shift()();
+  assert.deepEqual(f.requests,[['cast',1401]]);assert.equal(f.ctrl.wakeSource,'hp');
+  notify({type:'hp'});assert.equal(queue.length,0);
+  f.ctrl.queueWake();f.ctrl.autoTimer=false;f.ctrl.stop();queue.shift()();assert.equal(f.requests.length,1);
+ }finally{globalThis.queueMicrotask=original;f.ctrl.stop();}
+});
+test('Unreachable injury does not block boss Mana Burn; reachable injury still preempts it',()=>{
+ const f=auxFake([...raidGroup(),person(3,1000,5000,{distance:null})],{boss,target:99},{manaBurn:true});
+ f.aggro();f.step();assert.deepEqual(f.requests,[['cast',1398]]);
+ f.begin(1398,99);f.result(100);f.s.group[2].distance=100;f.step(900);
+ assert.deepEqual(f.requests.at(-1),['cast',1335]);assert.equal(f.ctrl.pending.action.type,'heal');
+});
+test('Mana Burn missing replies have independent expiry and bounded queue under sustained retries',()=>{
+ const f=auxFake(raidGroup(),{boss,target:99},{manaBurn:true});
+ f.ctrl.journal=new (require('../client.js').Journal)(journalStore());f.ctrl.journal.start(conf,1,false,false);
+ f.aggro();f.step();f.begin(1398,99);
+ for(let i=0;i<20;i++){f.step(1450);f.begin(1398,99);assert(f.ctrl.burnTicket.length<=3);}
+ assert(!f.ctrl.raid.depleted);
+ const events=f.ctrl.journal.export().events;
+ const expired=events.filter(e=>e.type==='mana-burn-result-expired');
+ assert(expired.length>=16);assert.equal(new Set(expired.map(e=>e.castId)).size,expired.length);
+ f.result(0);assert(f.ctrl.raid.depleted);
+ const result=f.ctrl.journal.export().events.filter(e=>e.type==='mana-burn-result').at(-1);
+ assert.equal(result.correlation,'same-target-window');assert.equal(result.late,null);
+});
+test('Journal persists incrementally after actions, maintains exact state deltas and measures delayed tick',()=>{
+ const f=fake(snapshot([person(1,5000),person(2,3500)]),{...conf,diagnosticLog:true}),st=journalStore();
+ const {Journal}=require('../client.js');f.ctrl.journal=new Journal(st);f.ctrl.start(false,false);
+ f.a.cast=(_,id)=>{assert(f.ctrl.journal.flushDue);assert(!new Journal(st).export().events.some(e=>e.type==='state'));f.requests.push(['cast',id]);};
+ f.step();assert(new Journal(st).export().events.some(e=>e.type==='cast-request'));
+ f.step(5000);const data=f.ctrl.journal.export();assert(data.events.some(e=>e.type==='tick-delay'&&e.gapMs===5000&&e.previousFlushMs>=0));
+ f.ctrl.stop();assert.deepEqual(new Journal(st).export().events,f.ctrl.journal.export().events);
+ const j=new Journal(journalStore());j.start(conf,1,false,false);
+ for(let i=0;i<150;i++){j.add('state',{i,group:[{id:2,hp:5000-i}],stable:'a'.repeat(800)});j.flush();}
+ j.end('off');assert.deepEqual(new Journal(j.store).export().events,j.export().events);
 });
 console.log(`\n${passed} checks passed`);
