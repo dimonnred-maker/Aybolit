@@ -67,7 +67,7 @@
   const NOBLESSE_REQUEST_TTL=60000, NOBLESSE_CONFIRM_TTL=10000;
   const OATH_ID=49807, OATH_DELAY=5000, OATH_STOP_WAIT=1800;
   const ATTACK_MESSAGE='===МЕНЯ БЬЮТ===';
-  const VERSION='0.1.32';
+  const VERSION='0.1.33';
   const START_MESSAGE='===Бот "Айболит" версия '+VERSION+' активирован===';
   const STOP_MESSAGE='===Бот "Айболит" выключен===';
   const ALERT_INTERVAL=10000, ALERT_MAX_AGE=1000, FOLLOW_STOP_TIMEOUT=30000;
@@ -1126,6 +1126,7 @@
       return s.group.filter(p=>C.alive(p)&&C.pct(p.hp,p.maxHp)<this.config.finish&&
         (this.active.has(p.id)||C.pct(p.hp,p.maxHp)<=this.config.start)).map(p=>{
         const k=s.skills.restore,plan=C.restorePlan(s,p,this.config,this.emergencyCare.has(p.id)),blockers=[...plan.blockers];
+        if(!C.healEligible(p))blockers.push('heal-excluded');
         if(!C.inRange(p,Math.min(this.config.singleRange,k?.range??Infinity)))blockers.push('distance');
         if(!this.config.skills.restore||!k?.level)blockers.push('disabled-or-unknown');
         if(!k?.ready)blockers.push('cooldown');
@@ -1148,7 +1149,7 @@
         if(s.holyWater<1)blockers.push('holy-water');
         if(!C.inRange(p,Math.min(this.config.singleRange,k?.range??Infinity)))blockers.push('distance-or-life');
         if(p.self||s.self.magicBlocked||this.effects.for(s.self).some(e=>['silence','doom','fear','paralysis'].includes(e.category)))blockers.push('magic-blocked');
-        if(C.pct(p.hp,p.maxHp)<30||this.effects.stabilize.has(p.id))blockers.push('stabilizing');
+        if(C.healEligible(p)&&(C.pct(p.hp,p.maxHp)<30||this.effects.stabilize.has(p.id)))blockers.push('stabilizing');
         if(this.blocked.has('cleanse:*')||this.blocked.has('cleanse:'+p.id)||this.blocked.has('target:'+p.id)||effects.every(e=>t<e.until))blockers.push('backoff');
         if(decision&&(decision.key!=='cleanse'||decision.targetId!==p.id))blockers.push('priority:'+decision.key);
         if(s.cast>0||this.pending)blockers.push('busy');
@@ -1211,7 +1212,7 @@
     }
     hasReachableCare(s){
       const range=this.config.skills.group?Math.max(this.config.singleRange,this.config.groupRange):this.config.singleRange;
-      return this.settling.size>0||s.group.some(p=>C.inRange(p,range)&&C.pct(p.hp,p.maxHp)<this.config.finish&&
+      return this.settling.size>0||s.group.some(p=>C.healEligible(p)&&C.inRange(p,range)&&C.pct(p.hp,p.maxHp)<this.config.finish&&
         (this.active.has(p.id)||this.effects.stabilize.has(p.id)||C.pct(p.hp,p.maxHp)<=this.config.start));
     }
     choose(s,t){
@@ -1221,7 +1222,7 @@
       if(this.hasReachableCare(s))return normal;
       // Preserve the conservative resurrection/Noblesse rule for remote
       // injured members; only raid support may proceed without a reachable heal.
-      const remoteCare=s.group.some(p=>C.alive(p)&&C.pct(p.hp,p.maxHp)<this.config.finish&&
+      const remoteCare=s.group.some(p=>C.healEligible(p)&&C.alive(p)&&C.pct(p.hp,p.maxHp)<this.config.finish&&
         (this.active.has(p.id)||this.effects.stabilize.has(p.id)||C.pct(p.hp,p.maxHp)<=this.config.start));
       if(remoteCare&&!this.raid)return normal;
       const ready=(k,id)=>this.config.skills[k]&&s.skills[k]?.ready===true&&s.self.mp>=s.skills[k].mp&&!this.blocked.has(k+':'+(id??'*'))&&(id==null||!this.blocked.has('target:'+id));
@@ -1260,6 +1261,7 @@
         (a.key==='mightOfHeaven'?s.boss.npcId===ZAKEN_ID:s.boss.npcId!==ZAKEN_ID)&&finite(s.boss.distance)&&s.boss.distance<=(s.skills[a.key]?.range??SKILLS[a.key].range);
       const p=s.group.find(p=>p.id===a.targetId);
       if(a.key==='noblesse')return this.noblesseQueue.get(a.targetId)?.phase==='queued'&&this.noblesseTarget(s,p);
+      if(a.type==='heal'&&!C.healEligible(p))return false;
       if(a.key==='resurrection')return p?.corpse===true&&p.hp===0&&finite(p.distance)&&p.distance<=(s.skills.resurrection?.range??400);
       return C.inRange(p,a.key==='celestial'?(s.skills.celestial?.range??400):['cleanse','purify','vitalize'].includes(a.key)?Math.min(this.config.singleRange,s.skills[a.key]?.range??Infinity):this.config.singleRange);
     }
@@ -1460,8 +1462,8 @@
     resourceAlerts(s,t){
       if(!this.settings.resourceAlert||this.dry||!s.inParty)return;
       const c=this.config, known=k=>c.skills[k]&&s.skills[k]?.level>0;
-      const need=p=>C.alive(p)&&(this.active.has(p.id)||C.pct(p.hp,p.maxHp)<=c.start);
-      const mass=s.group.filter(p=>C.inRange(p,c.groupRange)&&(C.pct(p.hp,p.maxHp)<=c.groupStart||c.groupContinuing&&need(p)));
+      const need=p=>C.healEligible(p)&&C.alive(p)&&(this.active.has(p.id)||C.pct(p.hp,p.maxHp)<=c.start);
+      const mass=s.group.filter(p=>C.healEligible(p)&&C.inRange(p,c.groupRange)&&(C.pct(p.hp,p.maxHp)<=c.groupStart||c.groupContinuing&&need(p)));
       const alerts=[];
       if(known('group')&&mass.length>=c.groupMin&&s.ore<4||known('major')&&s.ore<1&&s.group.some(p=>C.inRange(p,c.singleRange)&&need(p)))alerts.push(['ore','Spirit Ore']);
       if(known('noblesse')&&s.ore<5&&[...this.noblesseQueue].some(([id,q])=>q.phase==='queued'&&this.noblesseTarget(s,s.group.find(p=>p.id===id))))alerts.push(['ore','Spirit Ore']);
@@ -1532,8 +1534,8 @@
       // other injured characters are still eligible immediately.
       for(const [id,q] of this.settling){
         const p=s.group.find(x=>x.id===id);
-        if(C.alive(p) && q.balance && p.hp<q.hp && C.pct(p.hp,p.maxHp)<this.config.finish)this.active.add(id);
-        if(!C.alive(p) || t>=q.until || (!q.balance && p.hp>=p.maxHp*this.config.finish/100) || Math.abs(p.hp-q.hp)>=q.minChange)
+        if(C.healEligible(p)&&C.alive(p) && q.balance && p.hp<q.hp && C.pct(p.hp,p.maxHp)<this.config.finish)this.active.add(id);
+        if(!C.healEligible(p)||!C.alive(p) || t>=q.until || (!q.balance && p.hp>=p.maxHp*this.config.finish/100) || Math.abs(p.hp-q.hp)>=q.minChange)
           this.settling.delete(id);
       }
       // Do not reselect thresholds until every active patient is done and the last
@@ -1661,7 +1663,7 @@
       }
       if(a.key==='major'&&t<this.majorReadyAt){this.status='Major Heal: ожидание готовности';return;}
       this.maintainShots(s,t);
-      for(const id of a.affected){const p=s.group.find(p=>p.id===id);if(C.alive(p)&&C.pct(p.hp,p.maxHp)<this.config.finish&&(this.active.has(id)||C.pct(p.hp,p.maxHp)<=this.config.groupStart||a.key==='balance'||a.key==='bene'))this.active.add(id);}
+      for(const id of a.affected){const p=s.group.find(p=>p.id===id);if(C.healEligible(p)&&C.alive(p)&&C.pct(p.hp,p.maxHp)<this.config.finish&&(this.active.has(id)||C.pct(p.hp,p.maxHp)<=this.config.groupStart||a.key==='balance'||a.key==='bene'))this.active.add(id);}
       if(this.active.size)this.cycleHadCare=true;
       this.pending={phase:'start',action:a,requestedAt:t,until:t+(this.skillCleanup?FAST_START_TIMEOUT:START_TIMEOUT),gaugeBefore:s.castStart,cdBefore:s.skills[a.key].cdStart,baseline:this.baseline(s,a)};
       if(a.key==='celestial'&&this.raid){this.raid.shieldWanted=false;this.raid.shieldSent=t;}
@@ -1716,7 +1718,7 @@
       if(q.action.key==='balance')this.balanceUntil=Math.max(this.balanceUntil,t+1500);
       if(RES.has(q.action.key))for(const id of q.action.affected){const p=s.group.find(p=>p.id===id);if(p&&!C.alive(p))this.resWait.set(id,t+60000);}
       for(const [id,hp] of (AUX.has(q.action.key)?[]:q.baseline)){
-        const p=s.group.find(p=>p.id===id);if(!C.alive(p))continue;
+        const p=s.group.find(p=>p.id===id);if(!C.healEligible(p)||!C.alive(p))continue;
         const estimated=q.action.key==='restore'?p.maxHp*0.3:q.action.key==='balance'||q.action.key==='bene'?p.maxHp*0.2:(s.skills[q.action.key]?.heal||500);
         const minChange=Math.max(50,Math.min(estimated*0.15,Math.abs(p.maxHp-hp)*0.45));
         const balance=q.action.key==='balance';

@@ -213,15 +213,16 @@ PASS Health wake coalesces burst, synchronous reentrant tick cannot double cast;
 PASS Unreachable injury does not block boss Mana Burn; reachable injury still preempts it
 PASS Mana Burn missing replies have independent expiry and bounded queue under sustained retries
 PASS Journal persists incrementally after actions, maintains exact state deltas and measures delayed tick
+PASS Excluded name cannot activate emergency, group, balance, restore or normal healing
+PASS Excluded name still receives critical Silence cure without HP stabilization
+PASS Excluded member can be resurrected and does not block other resurrection while wounded
 
-215 checks passed
+218 checks passed
 Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.
-PASS actual 0.1.32 payload: SHA-256 and 0.1.31 -> 0.1.32 startup update
+PASS actual 0.1.33 payload: SHA-256 and 0.1.32 -> 0.1.33 startup update
 PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures
 PASS separate settings view, main-screen collapsed diagnostics, static reference, navigation while running, saved settings and safe reload (DOM mock)
 PASS diagnostic history, selection and actual JSON download (DOM mock)
 PASS JavaScript syntax
-0f7e9cb3ba5fb567dfec25c842eb68e9078b5e128414bfef4f407c8df61f8485  Aybolit.payload.js
-ef85ea915ebca66cedc055ff45706c3594a5326eeb13e9381853269332141c94  Aybolit.user.js
-
-NOT RUN: optional Chromium integration (missing /usr/lib/chromium/chromium); live raid not tested.
+078046e7539268ea1537e0044457d5f06212d07395e1deeb9f3de0a999de1da7  Aybolit.payload.js
+2b638799c3909f807a86996b6ca5fdbad65bb51b10b67c67f5f95cfc38264928  Aybolit.user.js

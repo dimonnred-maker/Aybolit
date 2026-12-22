@@ -822,7 +822,7 @@ test('Startup chat once per session, on joining party, never in dry run or solo'
  const f=fake(snapshot(undefined,{inParty:false}));const messages=[];
  f.a.sendPartyAlert=(_,msg)=>{messages.push(msg);return true;};
  f.ctrl.start(false,false);f.step();assert.deepEqual(messages,[]);
- f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.32 активирован===']);
+ f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.33 активирован===']);
  f.ctrl.stop();f.ctrl.stop();assert.equal(messages.at(-1),'===Бот "Айболит" выключен===');assert.equal(messages.length,2);
  f.ctrl.start(true,false);f.step();assert.equal(messages.length,2);
  f.ctrl.stop();f.ctrl.start(false,false);f.step();assert.equal(messages.length,3);
@@ -1709,5 +1709,33 @@ test('Journal persists incrementally after actions, maintains exact state deltas
  const j=new Journal(journalStore());j.start(conf,1,false,false);
  for(let i=0;i<150;i++){j.add('state',{i,group:[{id:2,hp:5000-i}],stable:'a'.repeat(800)});j.flush();}
  j.end('off');assert.deepEqual(new Journal(j.store).export().events,j.export().events);
+});
+// v0.1.33: keep excluded member in the roster for non-heal support.
+test('Excluded name cannot activate emergency, group, balance, restore or normal healing',()=>{
+ const x=person(2,100,5000,{name:'4ErEBAPA'}),s=snapshot([person(1,5000),x]);
+ s.self.mp=500;assert.deepEqual([...C.updateActive(s.group,new Set([2]),conf)],[]);
+ assert.deepEqual([...C.updateEmergency(s.group,new Set([2]),conf,new Set([2]))],[]);
+ assert.equal(C.choose(s,new Set([2]),conf),null);
+ s.self.mp=4000;s.group.push(person(3,3500));assert.equal(decide(s).targetId,3);
+ s.group.push(person(4,3500));const a=decide(s);assert.equal(a.key,'group');assert(!a.affected.includes(2));
+ x.name='4erebapa';assert(!C.healEligible(x));x.name='4ErEBAPA2';assert(C.healEligible(x));
+});
+test('Excluded name still receives critical Silence cure without HP stabilization',()=>{
+ const x=person(2,50,5000,{name:'4ErEBAPA',effects:[{id:1064,level:8,category:'silence'}]});
+ const s=snapshot([person(1,5000),x]);s.skills.cleanse.ready=true;s.skills.vitalize.ready=true;
+ const e=new C.Effects();e.update(s.group);assert(!e.stabilize.has(2));
+ const a=C.chooseAction(s,new Set([2]),conf,new Set(),new Set(),e,0,Infinity);
+ assert.equal(a.key,'cleanse');assert.equal(a.targetId,2);
+ x.effects=[{id:1168,level:6,category:'poison'}];e.update(s.group);
+ const v=C.chooseAction(s,new Set(),conf,new Set(),new Set(),e,0,Infinity);
+ assert.equal(v.key,'vitalize');assert.equal(v.type,'support');assert.deepEqual(v.affected,[]);
+});
+test('Excluded member can be resurrected and does not block other resurrection while wounded',()=>{
+ const x=person(2,0,5000,{name:'4ErEBAPA',dead:true,corpse:true});
+ const s=snapshot([person(1,5000),x]),f=fake(s);
+ f.ctrl.start(false,false);f.step();assert.deepEqual(f.requests,[['cast',1016]]);
+ const y=person(3,0,5000,{dead:true,corpse:true});
+ const f2=fake(snapshot([person(1,5000),person(2,100,5000,{name:'4ErEBAPA'}),y],{target:3}));
+ f2.ctrl.start(false,false);f2.step();assert.deepEqual(f2.requests,[['cast',1016]]);
 });
 console.log(`\n${passed} checks passed`);
