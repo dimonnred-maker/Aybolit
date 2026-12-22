@@ -218,15 +218,15 @@ PASS Excluded name still receives critical Silence cure without HP stabilization
 PASS Excluded member can be resurrected and does not block other resurrection while wounded
 PASS Anakazel all six NPC IDs recognized with special title; minions, removed/dead/nonattackable rejected
 PASS Anakazel shield then Mana Burn through normal raid priority, zero keeps maintenance interval
-PASS HP and rejected aggro wakes recover completed pending without background poll; busy actor never duplicates
-PASS Party HP and own skill field changes wake even without UI; refresh restores replaced objects
+PASS HP and rejected aggro wakes recover pending without background poll; active gauge never duplicates
+PASS Stale native skill flag with zero gauge cannot block initial or next heal
 
 222 checks passed
 Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.
-PASS actual 0.1.34 payload: SHA-256 and 0.1.33 -> 0.1.34 startup update
+PASS actual 0.1.35 payload: SHA-256 and 0.1.34 -> 0.1.35 startup update
 PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures
 PASS separate settings view, main-screen collapsed diagnostics, static reference, navigation while running, saved settings and safe reload (DOM mock)
 PASS diagnostic history, selection and actual JSON download (DOM mock)
 PASS JavaScript syntax
-90bc2258944b665f7b884b7dff7a9f817f1b7c35051139e344e7fb4e6c7ceec7  Aybolit.payload.js
-fc847df61b27d10ee62e5ce87b01e47d52f49fa592390f4cf9b405cb9ed46fad  Aybolit.user.js
+7724449808a11c57316087facb99b6a12c441c39990b5fe6aa75a2af455d57b7  Aybolit.payload.js
+02ebae79af91b45612dfc9844d2c1cc618a39ea21033b4fbab71c9f946116f80  Aybolit.user.js

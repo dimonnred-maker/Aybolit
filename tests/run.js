@@ -822,7 +822,7 @@ test('Startup chat once per session, on joining party, never in dry run or solo'
  const f=fake(snapshot(undefined,{inParty:false}));const messages=[];
  f.a.sendPartyAlert=(_,msg)=>{messages.push(msg);return true;};
  f.ctrl.start(false,false);f.step();assert.deepEqual(messages,[]);
- f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.34 активирован===']);
+ f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.35 активирован===']);
  f.ctrl.stop();f.ctrl.stop();assert.equal(messages.at(-1),'===Бот "Айболит" выключен===');assert.equal(messages.length,2);
  f.ctrl.start(true,false);f.step();assert.equal(messages.length,2);
  f.ctrl.stop();f.ctrl.start(false,false);f.step();assert.equal(messages.length,3);
@@ -1757,26 +1757,26 @@ test('Anakazel shield then Mana Burn through normal raid priority, zero keeps ma
  f.begin(1398,99);f.result(0);assert(f.ctrl.raid.depleted);
  f.step(900);assert.equal(f.requests.filter(x=>x[0]==='cast'&&x[1]===1398).length,1);
 });
-test('HP and rejected aggro wakes recover completed pending without background poll; busy actor never duplicates',()=>{
+test('HP and rejected aggro wakes recover pending without background poll; active gauge never duplicates',()=>{
  const f=fake(snapshot([person(1,5000),person(2,1700)]),conf),queue=[],orig=globalThis.queueMicrotask;let state,native;
  f.a.observeState=(_,fn)=>{state=fn;return ()=>{};};f.a.observeOwnSkills=(_,fn)=>{native=fn;return ()=>{};};
  globalThis.queueMicrotask=fn=>queue.push(fn);
  try{
   f.ctrl.start(false,false);f.ctrl.autoTimer=true;f.step();
   native({type:'start',skill:1218,targetId:2,duration:600});queue.shift()();
-  f.s.nativeBusy=true;f.advance(60000);state({type:'hp'});queue.shift()();assert.equal(f.requests.length,1);assert(f.ctrl.pending);
-  f.s.nativeBusy=false;f.s.nativeIdle=true;f.s.group[1].hp=3000;
+  f.s.nativeBusy=true;f.s.cast=600;f.s.castStart=100;f.advance(60000);state({type:'hp'});queue.shift()();assert.equal(f.requests.length,1);assert(f.ctrl.pending);
+  f.s.cast=0;f.s.nativeBusy=true;f.s.nativeIdle=false;f.s.group[1].hp=3000;
   native({type:'aggro',casterId:2,targetId:99});assert.equal(queue.length,1);queue.shift()();
   assert.equal(f.requests.length,2);assert.equal(f.ctrl.wakeSource,'combat');
  }finally{f.ctrl.autoTimer=false;f.ctrl.stop();globalThis.queueMicrotask=orig;}
 });
-test('Party HP and own skill field changes wake even without UI; refresh restores replaced objects',()=>{
- const seen=[],me={objectId:1,curHp:100},a={objectId:1,curHp:100,selectedId:0,skill:null,pendingSkill:null},p={objectId:2,curHp:100};
- const n={actors:{userInfo:me,objects:new Map([[1,a]])},community:{partyMembers:new Map([[2,p]])}};
- const clean=new Adapter().observeState(n,e=>seen.push(e.type));
- p.curHp=80;a.skill={id:1401};a.skill=null;assert.deepEqual(seen,['hp','cast-state','cast-state']);
- const replacement={objectId:2,curHp:80};n.community.partyMembers.set(2,replacement);clean.refresh();
- p.curHp=70;replacement.curHp=70;assert.equal(seen.length,4);clean();replacement.curHp=60;assert.equal(seen.length,4);
- assert.equal(Object.getOwnPropertyDescriptor(replacement,'curHp').value,60);
+test('Stale native skill flag with zero gauge cannot block initial or next heal',()=>{
+ const f=liveFixture(),self={objectId:10,isRemoved:false,skill:{id:1401},pendingSkill:null};
+ f.n.actors.objects.set(10,self);assert.equal(f.adapter.capture().nativeBusy,true);assert.equal(f.adapter.capture().cast,0);
+ f.ctrl.start(false,false);f.step();assert.deepEqual(f.requests,[['cast',1401]]);
+ f.ctrl.stop();
+ const q=fastCastFixture(1700);q.emit({type:'start',skill:1218,targetId:2,duration:600});
+ q.s.nativeBusy=true;q.s.nativeIdle=false;q.step(50);assert.equal(q.requests.length,1);
+ q.s.group[1].hp=3000;q.step(600);assert.equal(q.requests.length,2);
 });
 console.log(`\n${passed} checks passed`);

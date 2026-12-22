@@ -1,4 +1,4 @@
-/* Aybolit payload 0.1.34 */
+/* Aybolit payload 0.1.35 */
 /* Aybolit v0.1 — deterministic healing policy; no DOM or game calls. */
 (function (root, factory) {
   const api = factory();
@@ -376,7 +376,7 @@
   const NOBLESSE_REQUEST_TTL=60000, NOBLESSE_CONFIRM_TTL=10000;
   const OATH_ID=49807, OATH_DELAY=5000, OATH_STOP_WAIT=1800;
   const ATTACK_MESSAGE='===МЕНЯ БЬЮТ===';
-  const VERSION='0.1.34';
+  const VERSION='0.1.35';
   const START_MESSAGE='===Бот "Айболит" версия '+VERSION+' активирован===';
   const STOP_MESSAGE='===Бот "Айболит" выключен===';
   const ALERT_INTERVAL=10000, ALERT_MAX_AGE=1000, FOLLOW_STOP_TIMEOUT=30000;
@@ -766,7 +766,7 @@
     observeState(n,notify) {
       // Only local state already observed in the client. Optional hooks are
       // restored exactly, and the 50 ms poll remains the authoritative fallback.
-      const clean=[],watched=new Map();
+      const clean=[];
       const emit=type=>{try{notify({type});}catch{}};
       const snapshot=()=>{
         const me=n?.actors?.userInfo,actor=n?.actors?.objects?.get?.(me?.objectId);
@@ -783,7 +783,7 @@
           const original=object[key],own=Object.getOwnPropertyDescriptor(object,key);
           const wrapper=function(...args){
             const result=original.apply(this,args);
-            try{refresh();changed();}catch{}
+            try{changed();}catch{}
             return result;
           };
           object[key]=wrapper;
@@ -793,31 +793,19 @@
       // Watch only existing configurable writable own data fields. Never
       // replace native accessor descriptors or send a command from a setter.
       const watch=(object,key,type)=>{
-        if(!object)return;
-        if(watched.get(object)?.has(key))return;
         try{
           const d=Object.getOwnPropertyDescriptor(object,key);
           if(!d?.configurable||!d.writable||!Object.hasOwn(d,'value'))return;
           let value=d.value;
           const get=()=>value,set=next=>{const changed=next!==value;value=next;if(changed){try{if(type==='hp')previous=snapshot();emit(type);}catch{}}};
           Object.defineProperty(object,key,{configurable:true,enumerable:d.enumerable,get,set});
-          if(!watched.has(object))watched.set(object,new Map());
-          watched.get(object).set(key,()=>{if(Object.getOwnPropertyDescriptor(object,key)?.get===get)Object.defineProperty(object,key,{...d,value});});
+          clean.push(()=>{if(Object.getOwnPropertyDescriptor(object,key)?.get===get)Object.defineProperty(object,key,{...d,value});});
         }catch{}
       };
-      const refresh=()=>{
-        const me=n?.actors?.userInfo,actor=n?.actors?.objects?.get?.(me?.objectId);
-        const members=[...Array.from(n.community?.partyMembers?.values?.()??[])];
-        const live=new Set([me,actor,...members]);
-        for(const [object,keys] of watched)if(!live.has(object)){for(const undo of keys.values())try{undo();}catch{}watched.delete(object);}
-        watch(me,'curHp','hp');watch(actor,'curHp','hp');watch(actor,'selectedId','target');
-        watch(actor,'skill','cast-state');watch(actor,'pendingSkill','cast-state');
-        for(const p of members)watch(p,'curHp','hp');
-      };
-      refresh();
-      if(!clean.length&&!watched.size)return null;
-      const dispose=()=>{for(const undo of clean.reverse())try{undo();}catch{}for(const keys of watched.values())for(const undo of keys.values())try{undo();}catch{}watched.clear();};
-      dispose.refresh=refresh;return dispose;
+      const me=n?.actors?.userInfo,actor=n?.actors?.objects?.get?.(me?.objectId);
+      watch(me,'curHp','hp');
+      watch(actor,'selectedId','target');
+      return clean.length?()=>{for(const undo of clean.reverse())try{undo();}catch{}}:null;
     }
     observeOath(n,notify) {
       const combat=n?.combat;
@@ -1851,7 +1839,7 @@
       }
       if(s.game!==this.game || s.network!==this.network || s.self.id!==this.character) { this.stop('Остановлен: клиент или персонаж сменился');return; }
       this.last=s;
-      this.noblesseCleanup?.refresh?.();this.stateCleanup?.refresh?.();
+      this.noblesseCleanup?.refresh?.();
       if(!C.alive(s.self)){this.stop('Остановлен: бишоп погиб');return;}
       this.updateLoss(s,t);
       for(const [k,until] of this.blocked)if(t>=until)this.blocked.delete(k);
@@ -1974,7 +1962,8 @@
       // Re-read positions and the entire healing decision immediately before sending.
       const fresh=this.capture();
       if(!fresh || fresh.game!==this.game || fresh.network!==this.network || fresh.self.id!==this.character || !C.alive(fresh.self))return;
-      if(fresh.cast!==0||fresh.nativeBusy===true)return;
+      // The actor skill object can outlive a cast; it is diagnostic only.
+      if(fresh.cast!==0)return;
       for(const p of fresh.group)p.lossRate=this.loss.get(p.id)?.rate??p.lossRate??0;
       this.refreshActive(fresh);
       this.effects.update(fresh.group);
@@ -2022,7 +2011,6 @@
           return true;
         }
       }
-      if(s.nativeBusy===true)return true;
       if(q.nativeStop===undefined&&t<q.expectedEnd)return true;
       return false;
     }
@@ -2096,7 +2084,7 @@
     .actions{display:flex;margin:9px 0}.actions button{width:100%}.actions button{border-radius:7px;padding:8px 6px;font-weight:750;border:1px solid #51685b;background:#2c3b32}.actions .start{background:#70d69b;border-color:#70d69b;color:#10271b}.actions .stop{background:#a54141;border-color:#b85757;color:#fff}
     .quiet{color:#9eaea3;font-size:11px}
     details{border-top:1px solid #324339;margin-top:10px;padding-top:8px}summary{cursor:pointer;color:#cce0d1;font-weight:650;user-select:none}.settings{padding-top:7px;display:grid;gap:6px}.setting{display:flex;justify-content:space-between;align-items:center;gap:7px;min-height:25px;font-size:11px}.setting input[type=number]{width:48px;min-width:0;flex:none;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px;text-align:right}.setting input[type=checkbox]{accent-color:#70d69b;width:15px;height:15px;margin:0;flex:none}.setting small{color:#9aac9f}.setting .label{flex:1;min-width:0;overflow-wrap:anywhere}.setting.range{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:4px;justify-items:stretch}.setting.range .label{grid-column:1/-1}.setting.range input[type=number]{width:100%;text-align:center}.setting.range .quiet{text-align:center}.setting.tank{display:grid;grid-template-columns:minmax(0,1fr);gap:4px}.setting.tank input{width:100%;min-width:0;border:1px solid #486052;background:#1a251e;color:#eef6ee;border-radius:4px;padding:4px}.settings{grid-template-columns:minmax(0,1fr)}.reset{max-width:100%;white-space:normal;overflow-wrap:anywhere;font-size:11px;background:#223229;border:1px solid #43584a;border-radius:5px;padding:6px}.log-select{width:100%;min-width:0;margin:6px 0;padding:4px;background:#1a251e;color:#eef6ee;border:1px solid #486052;border-radius:4px;font-size:11px}.foot{font-size:10px;color:#9bad9f;margin-top:8px}.check{display:flex;align-items:center;gap:6px;font-size:11px;color:#b8c9bc}.check input{accent-color:#70d69b;margin:0;flex:none}.warning{color:#e3ba76}
-    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.34 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
+    </style><button class="mini" id="mini" hidden title="Развернуть Aybolit">✚ AYBOLIT <span id="miniStatus">ВЫКЛ</span></button><div class="panel" id="window"><header class="head"><span class="mark">+</span><div><div class="brand">Aybolit</div><div class="sub">v0.1.35 · L2W</div></div><button id="fold" title="Свернуть в кнопку; лечение продолжится" aria-label="Свернуть">×</button></header>
     <div class="body" id="body"><div class="status"><span class="dot" id="dot"></span><span id="status">Ожидаем клиент</span></div>
     <div class="actions"><button class="start" id="toggle">Включить</button></div>
     <div class="warning quiet" id="shotWarning" style="margin-top:5px" hidden></div>
