@@ -59,20 +59,35 @@
   }
   const patients=s=>[...s.group,...(s.summons??[])];
   const patient=(s,id)=>s.group.find(p=>p.id===id)??s.summons?.find(p=>p.id===id);
-  function partySummons(n,me){
-    if(!me)return [];
+  const SUMMON_PROBE_INTERVAL=4000, SUMMON_PROBE_TIMEOUT=1000, SUMMON_PROBE_SETTLE=250;
+  function scanSummons(n,me,diagnostics=false){
     const members=[me,...(n.community?.partyMembers?.values?.()??[])].filter(p=>p?.objectId&&typeof p.name==='string'&&p.name.trim());
     const owners=new Map(members.map(p=>[p.name,p.objectId]));
-    const out=[];
+    const out=[],candidates=[],observed=[];
     for(const [id,a] of n.actors?.objects?.entries?.()??[]){
-      // Live client: isSummon=true, title=owner nickname, NPC object ID.
-      // No name guess, NPC whitelist, hostile actors or unowned summons.
-      if(a?.isSummon!==true||a.isAttackable!==false||a.isRemoved!==false||a.objectId!==id||!id||!owners.has(a.title)||members.some(p=>p.objectId===id)
-        ||![a.curHp,a.maxHp].every(finite)||a.maxHp<=0)continue;
-      const p=vitals(a,false,distance(n.deps?.render?.player?.position??me,a.actor?.position??a.position),a);
-      out.push({...p,summon:true,owner:a.title,ownerId:owners.get(a.title),npcId:a.npcId});
+      if(!a||!(a.isSummon===true||a.npcId>0&&owners.has(a.title)||diagnostics&&a.npcId===14805))continue;
+      const reasons=[];
+      if(a.isSummon!==true)reasons.push('not-confirmed-summon');
+      if(a.isAttackable!==false)reasons.push('attackability-unknown-or-hostile');
+      if(a.isRemoved!==false)reasons.push('removed-or-unknown');
+      if(a.objectId!==id||!id||members.some(p=>p.objectId===id))reasons.push('invalid-id');
+      if(!owners.has(a.title))reasons.push('owner-not-in-party');
+      const p=vitals(a,false,distance(n.deps?.render?.player?.position??me,a.position??a.actor?.position),a);
+      const hpKnown=finite(p.hp)&&finite(p.maxHp)&&p.maxHp>0&&p.hp>0&&p.hp<=p.maxHp;
+      const value={...p,summon:true,owner:a.title,ownerId:owners.get(a.title),npcId:a.npcId,hpKnown:hpKnown&&a.isSummon===true};
+      if(!reasons.length){
+        // A newly spawned summon can have no HP until the ordinary target
+        // action asks the server for its stats. Keep identity independent of HP.
+        if(!p.dead)candidates.push(value);
+        if(hpKnown||p.dead&&finite(p.hp)&&finite(p.maxHp)&&p.maxHp>0)out.push(value);
+      }else if(!p.dead&&a.kind==='npc'&&a.npcId>0&&reasons.length===1&&reasons[0]==='not-confirmed-summon'){
+        // Friendly NPC with the exact owner title may only get the summon flag
+        // after target info. Probe its identity, never heal until confirmed.
+        candidates.push(value);
+      }
+      if(diagnostics)observed.push({id,name:a.name??null,npcId:a.npcId??null,owner:a.title??null,ownerId:owners.get(a.title)??null,isSummon:a.isSummon??null,isAttackable:a.isAttackable??null,isRemoved:a.isRemoved??null,hp:p.hp??null,maxHp:p.maxHp??null,distance:p.distance,dead:p.dead,hpKnown,reasons});
     }
-    return out;
+    return {summons:out,candidates,observed};
   }
   const MANA_BURN_INTERVAL=10000, BURN_RETRY_GRACE=650, BURN_RESULT_WINDOW=3000, MAJOR_REPEAT_GUARD=250;
   const ZAKEN_ID=29022;
@@ -97,7 +112,7 @@
   const NOBLESSE_REQUEST_TTL=60000, NOBLESSE_CONFIRM_TTL=10000;
   const OATH_ID=49807, OATH_DELAY=5000, OATH_STOP_WAIT=1800;
   const ATTACK_MESSAGE='===МЕНЯ БЬЮТ===';
-  const VERSION='0.1.37';
+  const VERSION='0.1.38';
   const START_MESSAGE='===Бот "Айболит" версия '+VERSION+' активирован===';
   const STOP_MESSAGE='===Бот "Айболит" выключен===';
   const ALERT_INTERVAL=10000, ALERT_MAX_AGE=1000, FOLLOW_STOP_TIMEOUT=30000;
@@ -213,7 +228,7 @@
         member.corpse=live&&actor.isDead===true&&p.curHp===0;
         group.push(member);
       }
-      const summons=partySummons(n,me);
+      const scan=scanSummons(n,me,collectUnknown),summons=scan.summons;
       let strings;
       try { strings=n.ui?.getStrings?.(); } catch { /* game resources may still be loading */ }
       // Status UI is authoritative for effects; unknown data is not an empty list.
@@ -279,7 +294,7 @@
       const nativeBusy=liveSelf&&(selfActor.skill!=null||selfActor.pendingSkill!=null);
       const enemy=n.actors.objects?.get?.(bossId);
       const boss=bossValid(enemy,strings)?{id:enemy.objectId,npcId:enemy.npcId,name:enemy.name,distance:distance(n.deps?.render?.player?.position??me,enemy.actor?.position??enemy.position)}:null;
-      return {boss,bossDiagnostic:collectUnknown&&bossId!=null?bossInfo(enemy,strings):null,damageVitals,game:g,network:n, self:group[0],group,summons,skills,oath,tankRoster,tankName,inParty:inParty(n,me.objectId),follow:followState(n,me,tankId),cast,castStart:gauge?.startedAt??null,nativeIdle,nativeBusy,gameNow,target:n.getTargetId(),
+      return {boss,bossDiagnostic:collectUnknown&&bossId!=null?bossInfo(enemy,strings):null,damageVitals,game:g,network:n, self:group[0],group,summons,summonCandidates:scan.candidates,summonObserved:scan.observed,actorCount:n.actors.objects?.size??null,skills,oath,tankRoster,tankName,inParty:inParty(n,me.objectId),follow:followState(n,me,tankId),cast,castStart:gauge?.startedAt??null,nativeIdle,nativeBusy,gameNow,target:n.getTargetId(),
         castSpd:me.castSpd, shots:blessedShotState(n,strings), ore:itemCount(inv,ITEMS.ore), potions:itemCount(inv,ITEMS.mana), holyWater:itemCount(inv,ITEMS.holyWater),
         potionObjectId:pot?.objectId??null,potionCooldown:itemCooldown(n.items.sharedItemReuse,ITEMS.mana,this.now()),potionReceived:pc?.receivedAt??null};
     }
@@ -288,8 +303,9 @@
       // Use the ordinary world-object selection path, not party-member action.
       if(s.network.getTargetId()!==id&&typeof s.network.session?.game?.action==='function'){
         const pos=s.network.deps?.render?.player?.position??s.network.actors.userInfo;
-        s.network.session.game.action(id,pos,false);
+        s.network.session.game.action(id,pos,false);return true;
       }
+      return s.network.getTargetId()===id;
     }
     selectEnemy(s,id) {
       if(s.network.getTargetId()!==id)s.network.session.game.action(id,s.network.deps.render.player.position,false);
@@ -501,7 +517,7 @@
         const me=n?.actors?.userInfo,actor=n?.actors?.objects?.get?.(me?.objectId);
         return [me?.objectId,me?.curHp,me?.maxHp,me?.curMp,actor?.curHp,actor?.maxHp,
           ...Array.from(n.community?.partyMembers?.values?.()??[],p=>[p.objectId,p.curHp,p.maxHp,p.curMp].join(':')),
-          ...partySummons(n,me).map(p=>[p.id,p.hp,p.maxHp,p.dead,p.ownerId].join(':'))].join('|');
+          ...scanSummons(n,me).candidates.map(p=>[p.id,p.hp,p.maxHp,p.dead,p.ownerId].join(':'))].join('|');
       };
       let previous=snapshot();
       const changed=()=>{const current=snapshot();if(current!==previous){previous=current;emit('hp');}};
@@ -805,6 +821,7 @@
       const state={
         thresholds:c.config,active:[...c.active],emergencyCare:[...c.emergencyCare],settling:[...c.settling.keys()],blocked:[...c.blocked],
         group:s.group.map(p=>({id:p.id,name:p.name,hp:p.hp,maxHp:p.maxHp,mp:p.mp,maxMp:p.maxMp,distance:p.distance,dead:p.dead,corpse:!!p.corpse,celestial:p.celestial??null,noblesse:p.noblesse??null,lossRate:p.lossRate??0,effects:p.effects??null,unrecognizedDebuffs:p.unrecognizedDebuffs??null,magicBlocked:!!p.magicBlocked})),
+        summonCandidates:s.summonObserved??[],actorCount:s.actorCount??null,summonProbe:c.summonProbe??null,
         summons:(s.summons??[]).map(p=>({id:p.id,name:p.name,owner:p.owner,ownerId:p.ownerId,npcId:p.npcId,hp:p.hp,maxHp:p.maxHp,distance:p.distance,dead:p.dead,lossRate:p.lossRate??0})),
         skills:Object.fromEntries(Object.entries(s.skills).map(([k,v])=>[k,{level:v.level,ready:v.ready,cooldown:v.cooldown,mp:v.mp,time:v.time,range:v.range??null,heal:v.heal??null}])),
         resources:{ore:s.ore,holyWater:s.holyWater,potions:s.potions,potionCooldown:s.potionCooldown,shots:s.shots},
@@ -835,7 +852,7 @@
   class Controller {
     constructor(adapter,settings=C.DEFAULTS,now=nowDefault,rng=Math.random) {
       this.adapter=adapter;this.settings=C.config(settings);this.rng=rng;this.config=C.cycleConfig(this.settings,rng);this.now=now;
-      this.cycleHadCare=false;this.groupContinuing=false;
+      this.cycleHadCare=false;this.groupContinuing=false;this.summonProbe=null;this.summonProbeNext=new Map();
       this.effects=new C.Effects();this.prayerDue=0;
       this.running=false;this.dry=false;this.active=new Set();this.emergencyCare=new Set();this.settling=new Map();this.blocked=new Map();this.loss=new Map();
       this.followRun=null;this.followStop=null;this.followStopTimer=null;this.autoTimer=true;
@@ -964,7 +981,7 @@
       else {clearInterval(this.followStopTimer);this.followStopTimer=null;}
       this.followRun=null;this.autoTimer=autoTimer;
       this.config=C.cycleConfig(this.settings,this.rng);this.cycleHadCare=false;this.groupContinuing=false;
-      this.effects=new C.Effects();this.prayerDue=0;this.running=true;this.dry=dry;this.game=s.game;this.network=s.network;this.character=s.self.id;this.active=new Set();this.emergencyCare.clear();this.loss.clear();this.blocked.clear();this.settling.clear();this.pending=null;this.errors=0;this.last=s;this.logs=[];this.shotRequests.clear();this.shotNotice='';
+      this.effects=new C.Effects();this.prayerDue=0;this.running=true;this.dry=dry;this.game=s.game;this.network=s.network;this.character=s.self.id;this.active=new Set();this.emergencyCare.clear();this.loss.clear();this.blocked.clear();this.settling.clear();this.pending=null;this.errors=0;this.last=s;this.logs=[];this.shotRequests.clear();this.shotNotice='';this.summonProbe=null;this.summonProbeNext.clear();
       this.tankVote=null;this.tankChatNext=-Infinity;this.tankVoteConfirm=null;this.tankConfirmedId=null;this.tankConfirmNext=-Infinity;
       this.startNoticeSent=false;this.startNoticeNext=-Infinity;this.potionPending=null;
       this.raid=null;this.raidNoticesPending=[];this.burnTicket=null;this.burnSerial=0;this.majorReadyAt=-Infinity;this.balanceUntil=-Infinity;this.resWait.clear();this.resourceNotices.clear();this.journal.detach();
@@ -991,7 +1008,7 @@
         if(s&&s.network===this.network&&s.game===this.game&&s.self.id===this.character&&s.inParty&&this.adapter.sendPartyAlert?.(s,STOP_MESSAGE))this.log('Чат группы: '+STOP_MESSAGE);
       }catch{this.log('Оповещение об остановке: чат недоступен');}
       if(wasRunning&&!this.dry)this.requestFollowStop();
-      this.pending=null;this.potionPending=null;this.settling.clear();this.active.clear();this.emergencyCare.clear();this.blocked.clear();this.status=reason;this.log(reason);if(wasRunning)this.journal.end(reason);
+      this.pending=null;this.summonProbe=null;this.summonProbeNext.clear();this.potionPending=null;this.settling.clear();this.active.clear();this.emergencyCare.clear();this.blocked.clear();this.status=reason;this.log(reason);if(wasRunning)this.journal.end(reason);
       if(this.followStop&&this.autoTimer&&!this.followStopTimer)this.followStopTimer=setInterval(()=>this.drainFollowStop(),POLL);
     }
     queueWake(source='event'){
@@ -1353,6 +1370,51 @@
       }
       return normal;
     }
+    summonProbeCandidates(s){
+      return (s.summonCandidates??[]).filter(p=>!p.dead&&finite(p.distance)&&p.distance<=this.config.singleRange);
+    }
+    trackSummonProbes(s,t){
+      const ids=new Set((s.summonCandidates??[]).map(p=>p.id));
+      for(const id of this.summonProbeNext.keys())if(!ids.has(id))this.summonProbeNext.delete(id);
+      // A selected summon is already subscribed to target vitals; don't
+      // click it again. Defer the next refresh after switching away.
+      if(ids.has(s.target))this.summonProbeNext.set(s.target,t+SUMMON_PROBE_INTERVAL);
+      if(!this.config.healSummons){this.summonProbe=null;this.summonProbeNext.clear();}
+    }
+    maybeProbeSummon(s,t,a){
+      const q=this.summonProbe;
+      const candidates=this.summonProbeCandidates(s);
+      // Never delay an actual heal, buff, cure or resurrection. Probing is
+      // allowed in gaps, before optional raid attacks, not over a cast.
+      const canProbe=this.config.healSummons&&['major','battle','restore'].some(k=>this.config.skills[k]&&s.skills[k]?.level>0)&&!s.self.magicBlocked&&!this.effects.for(s.self).some(e=>['silence','doom','fear','paralysis'].includes(e.category))&&!this.hasReachableCare(s)&&(!a||ENEMY_SKILLS.has(a.key))&&typeof this.adapter.selectSummon==='function';
+      if(q){
+        const p=candidates.find(p=>p.id===q.id);
+        if(p?.hpKnown&&s.target===q.id&&!q.hadHp){
+          this.summonProbe=null;
+          this.journal.add('summon-probe-result',{id:q.id,outcome:'confirmed',hp:p.hp,maxHp:p.maxHp});
+        }else if(!canProbe||!p||t>=q.until){
+          this.summonProbe=null;
+          this.journal.add('summon-probe-result',{id:q.id,outcome:!p?'unavailable':!canProbe?'preempted':'timeout',hpKnown:p?.hpKnown??false});
+        }else if(s.target===q.id){
+          if(q.confirmedAt==null)q.confirmedAt=t;
+          if(p.hpKnown&&(!q.hadHp||t-q.confirmedAt>=SUMMON_PROBE_SETTLE)){
+            this.summonProbe=null;
+            this.journal.add('summon-probe-result',{id:q.id,outcome:'confirmed',hp:p.hp,maxHp:p.maxHp});
+            // Recompute on next normal decision; no extra target click.
+          }else {this.status='Саммон: ожидание HP';return true;}
+        }else if(q.confirmedAt==null){this.status='Саммон: выбор цели';return true;}
+        else this.summonProbe=null;
+      }
+      if(!canProbe)return false;
+      const p=candidates.filter(p=>s.target!==p.id&&t>=(this.summonProbeNext.get(p.id)??-Infinity))
+        .sort((a,b)=>Number(a.hpKnown)-Number(b.hpKnown)||(this.summonProbeNext.get(a.id)??-Infinity)-(this.summonProbeNext.get(b.id)??-Infinity))[0];
+      if(!p)return false;
+      this.summonProbeNext.set(p.id,t+SUMMON_PROBE_INTERVAL);
+      this.summonProbe={id:p.id,hadHp:p.hpKnown,confirmedAt:null,until:t+SUMMON_PROBE_TIMEOUT};
+      this.journal.add('summon-probe',{id:p.id,owner:p.owner,hpKnown:p.hpKnown});
+      try{if(this.adapter.selectSummon(s,p.id)===false){this.summonProbe=null;return false;}}catch{this.summonProbe=null;return false;}
+      this.status='Саммон: запрос HP';return true;
+    }
     selectAction(s,a){if(a.summon)this.adapter.selectSummon?.(s,a.targetId);else if(ENEMY_SKILLS.has(a.key))this.adapter.selectEnemy(s,a.targetId);else this.adapter.select(s,a.targetId);}
     validTarget(s,a){
       if(ENEMY_SKILLS.has(a.key))return s.boss?.id===a.targetId&&this.raid?.bossId===a.targetId&&s.boss.npcId===this.raid.npcId&&
@@ -1618,7 +1680,7 @@
         const id=this.adapter.identity?.();
         if(id && id.game===this.game && id.network===this.network && id.character===this.character){
           // Same character is temporarily unavailable (e.g. loading a new zone).
-          this.pending=null;this.tankVote=null;this.tankVoteConfirm=null;for(const id of this.noblesseQueue.keys())this.noblesseRemove(id,'zone-loading');this.raid=null;this.raidNoticesPending=[];this.burnTicket=null;this.majorReadyAt=-Infinity;this.potionPending=null;this.settling.clear();this.loss.clear();this.emergencyCare.clear();this.hitPending=null;this.dotSample=null;this.oathQueue=null;this.oathCast=null;
+          this.pending=null;this.summonProbe=null;this.summonProbeNext.clear();this.tankVote=null;this.tankVoteConfirm=null;for(const id of this.noblesseQueue.keys())this.noblesseRemove(id,'zone-loading');this.raid=null;this.raidNoticesPending=[];this.burnTicket=null;this.majorReadyAt=-Infinity;this.potionPending=null;this.settling.clear();this.loss.clear();this.emergencyCare.clear();this.hitPending=null;this.dotSample=null;this.oathQueue=null;this.oathCast=null;
           if(this.followRun){this.followRun.suspended=true;this.followRun.owned=false;}
           this.clearFollowStop();this.status='Ожидаем загрузку клиента';
           return;
@@ -1629,7 +1691,7 @@
       this.last=s;
       this.noblesseCleanup?.refresh?.();
       if(!C.alive(s.self)){this.stop('Остановлен: бишоп погиб');return;}
-      this.updateLoss(s,t);
+      this.updateLoss(s,t);this.trackSummonProbes(s,t);
       for(const [k,until] of this.blocked)if(t>=until)this.blocked.delete(k);
       this.refreshActive(s);this.effects.update(s.group);
       // A completed gauge can precede the HP packet. Suppress only affected patients;
@@ -1720,6 +1782,7 @@
         // Item reuse/inventory acknowledgement is tracked separately. A usable
         // heal must not wait for that packet (sendHeal rechecks the live gauge).
       }
+      if(this.maybeProbeSummon(s,t,a))return;
       if(!a){if(this.maybeFollow(s)){this.status='Follow: за основным танком';return;}
         this.status=s.self.magicBlocked||this.effects.for(s.self).some(e=>['silence','doom','fear','paralysis'].includes(e.category))?'Магия недоступна: дебаф':this.settling.size?'Уточняем результат лечения':this.active.size?'Ожидание доступного хила':'Группа здорова';return;}
       if(a.targetId!==null && s.target!==a.targetId){

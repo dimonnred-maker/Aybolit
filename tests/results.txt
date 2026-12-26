@@ -231,10 +231,16 @@ PASS Injured player has priority even if summon is critical and target selection
 PASS Summon heals to finish, settles on own HP, re-prioritizes players and discovers re-summon
 PASS Summon HP observer sees native status update and unsubscribes; journal separates summons
 PASS Summon unchanged HP after confirmed cast causes bounded per-skill backoff
+PASS 0.1.38 summon without target HP is selected automatically, then healed only after actual HP arrives
+PASS 0.1.38 full summon health is refreshed after leaving selected target, with no clicks while selected
+PASS 0.1.38 player heal immediately preempts unknown summon probe, no casts without HP
+PASS 0.1.38 unknown summon probe is bounded, no spam, cancels after disabling or despawn
+PASS 0.1.38 candidate flag may be missing until selected; foreign and hostile NPCs never probed
+PASS 0.1.38 journal exposes missing HP and rejected candidates before selecting them
 
-233 checks passed
+239 checks passed
 Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.
-PASS actual 0.1.37 payload: SHA-256 and 0.1.36 -> 0.1.37 startup update
+PASS actual 0.1.38 payload: SHA-256 and 0.1.37 -> 0.1.38 startup update
 PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures
 PASS separate settings view, main-screen collapsed diagnostics, static reference, navigation while running, saved settings and safe reload (DOM mock)
 PASS settings clear logs with confirmation preserves preferences

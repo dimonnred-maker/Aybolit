@@ -855,7 +855,7 @@ test('Startup chat once per session, on joining party, never in dry run or solo'
  const f=fake(snapshot(undefined,{inParty:false}));const messages=[];
  f.a.sendPartyAlert=(_,msg)=>{messages.push(msg);return true;};
  f.ctrl.start(false,false);f.step();assert.deepEqual(messages,[]);
- f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.37 активирован===']);
+ f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.38 активирован===']);
  f.ctrl.stop();f.ctrl.stop();assert.equal(messages.at(-1),'===Бот "Айболит" выключен===');assert.equal(messages.length,2);
  f.ctrl.start(true,false);f.step();assert.equal(messages.length,2);
  f.ctrl.stop();f.ctrl.start(false,false);f.step();assert.equal(messages.length,3);
@@ -1871,5 +1871,42 @@ test('Summon unchanged HP after confirmed cast causes bounded per-skill backoff'
  f.g.manGUI.gauges.set(0,{startedAt:50,remaining:100});f.step();f.step(100);
  assert(f.ctrl.settling.has(30));const until=f.ctrl.settling.get(30).until;
  f.step(until-200);assert(f.ctrl.blocked.has('major:30'));assert.equal(f.requests.length,1);
+});
+test('0.1.38 summon without target HP is selected automatically, then healed only after actual HP arrives',()=>{
+ const f=pantherFixture();f.pet.curHp=undefined;f.pet.maxHp=undefined;
+ let s=f.adapter.capture('',null,true);assert.equal(s.summons.length,0);assert.equal(s.summonCandidates[0].hpKnown,false);
+ f.ctrl.start(false,false);f.step();f.step();assert.deepEqual(f.requests,[['world-target',30,false]]);
+ f.target(30);f.step();assert.equal(f.requests.length,1);
+ f.pet.curHp=534;f.pet.maxHp=4727;f.step();assert.deepEqual(f.requests,[['world-target',30,false],['cast',1401]]);
+});
+test('0.1.38 full summon health is refreshed after leaving selected target, with no clicks while selected',()=>{
+ const f=pantherFixture();f.pet.curHp=4727;f.target(30);f.ctrl.start(false,false);f.step();assert.equal(f.requests.length,0);
+ f.target(20);f.step(3900);assert.equal(f.requests.length,0);f.step(100);assert.deepEqual(f.requests,[['world-target',30,false]]);
+ f.target(30);f.step();f.step(300);assert.equal(f.requests.length,1);f.step(5000);assert.equal(f.requests.length,1);
+});
+test('0.1.38 player heal immediately preempts unknown summon probe, no casts without HP',()=>{
+ const f=pantherFixture();f.pet.curHp=0;f.pet.maxHp=0;f.ctrl.start(false,false);f.step();
+ f.member.curHp=3500;f.step();assert.deepEqual(f.requests,[['world-target',30,false],['cast',1401]]);
+ assert.equal(f.ctrl.summonProbe,null);
+});
+test('0.1.38 unknown summon probe is bounded, no spam, cancels after disabling or despawn',()=>{
+ const f=pantherFixture();f.pet.curHp=0;f.pet.maxHp=0;f.ctrl.start(false,false);f.step();f.step(1100);assert.equal(f.requests.length,1);
+ f.step(2800);assert.equal(f.requests.length,1);f.step(100);assert.equal(f.requests.length,2);
+ f.ctrl.setConfig({...conf,healSummons:false});f.step(10000);assert.equal(f.requests.length,2);assert.equal(f.ctrl.summonProbe,null);
+});
+test('0.1.38 candidate flag may be missing until selected; foreign and hostile NPCs never probed',()=>{
+ const f=pantherFixture();f.pet.isSummon=undefined;f.pet.kind='npc';f.pet.curHp=0;f.pet.maxHp=0;
+ f.n.actors.objects.set(31,{...f.pet,objectId:31,title:'Stranger'});f.n.actors.objects.set(32,{...f.pet,objectId:32,isAttackable:true});
+ f.ctrl.start(false,false);f.step();assert.deepEqual(f.requests,[['world-target',30,false]]);
+ f.target(30);f.pet.curHp=534;f.pet.maxHp=4727;f.step();assert.equal(f.requests.length,1);
+ f.pet.isSummon=true;f.step();assert.deepEqual(f.requests,[['world-target',30,false],['cast',1401]]);
+});
+test('0.1.38 journal exposes missing HP and rejected candidates before selecting them',()=>{
+ const f=pantherFixture();f.pet.curHp=undefined;f.pet.maxHp=undefined;
+ f.n.actors.objects.set(31,{...f.pet,objectId:31,isAttackable:true});
+ f.ctrl.setConfig({...conf,diagnosticLog:true});f.ctrl.start(true,false);f.step();
+ const state=f.ctrl.journal.export().events.find(e=>e.type==='state');assert.equal(state.summons.length,0);
+ assert.equal(state.summonCandidates.find(p=>p.id===30).hpKnown,false);
+ assert(state.summonCandidates.find(p=>p.id===31).reasons.includes('attackability-unknown-or-hostile'));assert.equal(f.requests.length,0);
 });
 console.log(`\n${passed} checks passed`);
