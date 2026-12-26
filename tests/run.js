@@ -855,7 +855,7 @@ test('Startup chat once per session, on joining party, never in dry run or solo'
  const f=fake(snapshot(undefined,{inParty:false}));const messages=[];
  f.a.sendPartyAlert=(_,msg)=>{messages.push(msg);return true;};
  f.ctrl.start(false,false);f.step();assert.deepEqual(messages,[]);
- f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.36 активирован===']);
+ f.s.inParty=true;f.step();f.step(10000);assert.deepEqual(messages,['===Бот "Айболит" версия 0.1.37 активирован===']);
  f.ctrl.stop();f.ctrl.stop();assert.equal(messages.at(-1),'===Бот "Айболит" выключен===');assert.equal(messages.length,2);
  f.ctrl.start(true,false);f.step();assert.equal(messages.length,2);
  f.ctrl.stop();f.ctrl.start(false,false);f.step();assert.equal(messages.length,3);
@@ -1811,5 +1811,65 @@ test('Stale native skill flag with zero gauge cannot block initial or next heal'
  const q=fastCastFixture(1700);q.emit({type:'start',skill:1218,targetId:2,duration:600});
  q.s.nativeBusy=true;q.s.nativeIdle=false;q.step(50);assert.equal(q.requests.length,1);
  q.s.group[1].hp=3000;q.step(600);assert.equal(q.requests.length,2);
+});
+
+function pantherFixture(){
+ const f=liveFixture(),pet={objectId:30,npcId:14805,name:'Dark Panther',title:'Tank',isSummon:true,isAttackable:false,isRemoved:false,isDead:false,curHp:2642,maxHp:4727,curMp:0,maxMp:0,position:{x:120,y:0,z:0}};
+ f.member.curHp=5000;
+ f.n.actors.objects.set(30,pet);
+ f.n.deps={render:{player:{position:{x:0,y:0,z:0}}}};
+ f.n.session={game:{action:(id,pos,shift)=>f.requests.push(['world-target',id,shift])}};
+ return {...f,pet};
+}
+test('Summons captured separately using exact owner, live HP and distance; foreign/hostile/removed NPC excluded',()=>{
+ const f=pantherFixture(),snap=()=>f.adapter.capture();
+ for(const [id,patch] of [[31,{title:'Other'}],[32,{isSummon:false}],[33,{isAttackable:true}],[34,{isRemoved:true}],[35,{objectId:99}]])f.n.actors.objects.set(id,{...f.pet,objectId:id,...patch});
+ let s=snap();assert.deepEqual(s.group.map(p=>p.id),[10,20]);assert.deepEqual(s.summons.map(p=>[p.id,p.ownerId,p.hp,p.distance]),[[30,20,2642,120]]);
+ f.pet.curHp=1500;assert.equal(snap().summons[0].hp,1500);
+ f.n.community.partyMembers.delete(20);assert.equal(snap().summons.length,0);
+});
+test('Summon selects world target exactly once, waits for target confirmation and heals',()=>{
+ const f=pantherFixture();f.ctrl.start(false,false);f.step();f.step();assert.deepEqual(f.requests,[['world-target',30,false]]);
+ f.target(30);f.step();assert.deepEqual(f.requests,[['world-target',30,false],['cast',1401]]);
+});
+test('Summon never casts after despawn, hostile change, leaving group or disabling option during selection',()=>{
+ for(const change of [f=>f.n.actors.objects.delete(30),f=>f.pet.isAttackable=true,f=>f.n.community.partyMembers.delete(20),f=>f.ctrl.setConfig({...conf,healSummons:false}),f=>f.pet.position.x=1000,f=>f.pet.isDead=true]){
+  const f=pantherFixture();f.ctrl.start(false,false);f.step();change(f);f.target(30);f.step();assert.deepEqual(f.requests,[['world-target',30,false]]);
+ }
+});
+test('Summon healing default on, persisted false respected, no mass or player-only support effects',()=>{
+ assert.equal(C.config().healSummons,true);assert.equal(C.config({healSummons:false}).healSummons,false);
+ const f=pantherFixture();f.ctrl.setConfig({...conf,healSummons:false});f.ctrl.start(false,false);f.step();assert.equal(f.requests.length,0);
+ const s=snapshot([person(1,5000),person(2,5000)],{summons:[person(30,1000,5000,{summon:true}),person(31,1300,5000,{summon:true})]});
+ const a=C.chooseSummon(s,new Set([30,31]),conf,new Set(),new Set(),new Set([30,31]));assert.equal(a.key,'battle');assert.deepEqual(a.affected,[30]);
+ s.summons[0].hp=2600;s.summons[1].hp=5000;assert.equal(C.chooseSummon(s,new Set([30]),conf,new Set(),new Set(),new Set()).key,'restore');
+ s.skills.restore.ready=false;assert.equal(C.chooseSummon(s,new Set([30]),conf,new Set(),new Set(),new Set()).key,'major');
+ s.skills.major.range=50;assert.equal(C.chooseSummon(s,new Set([30]),conf,new Set(),new Set(),new Set()),null);
+});
+test('Injured player has priority even if summon is critical and target selection pending',()=>{
+ const f=pantherFixture();f.pet.curHp=500;f.ctrl.start(false,false);f.step();f.member.curHp=3700;f.step();assert.deepEqual(f.requests,[['world-target',30,false],['cast',1401]]);
+ const s=snapshot([person(1,4000),person(2,4000)],{summons:[person(30,1000,5000,{summon:true})]});
+ const a=C.chooseAction(s,new Set([1,2,30]),conf,new Set(),new Set(),new C.Effects(),0,Infinity,new Set([30]));
+ assert.equal(a.key,'group');assert.deepEqual(a.affected,[1,2]);
+});
+test('Summon heals to finish, settles on own HP, re-prioritizes players and discovers re-summon',()=>{
+ const f=pantherFixture();f.target(30);f.ctrl.start(false,false);f.step();assert.deepEqual(f.requests,[['cast',1401]]);
+ f.g.manGUI.gauges.set(0,{startedAt:50,remaining:100});f.step();f.step(100);assert(f.ctrl.settling.has(30));assert.equal(f.requests.length,1);
+ f.pet.curHp=4200;f.step(300);assert.equal(f.requests.length,2);assert(f.ctrl.active.has(30));
+ f.g.manGUI.gauges.clear();f.pet.curHp=4727;f.ctrl.pending=null;f.step();assert(!f.ctrl.active.has(30));
+ f.n.actors.objects.delete(30);f.n.actors.objects.set(35,{...f.pet,objectId:35,curHp:2000});f.step();assert.deepEqual(f.requests.at(-1),['world-target',35,false]);
+});
+test('Summon HP observer sees native status update and unsubscribes; journal separates summons',()=>{
+ const f=pantherFixture(),events=[];f.n.actors.onStatusUpdate=(hp)=>{f.pet.curHp=hp;return 42;};
+ const undo=f.adapter.observeState(f.n,e=>events.push(e.type));
+ assert.equal(f.n.actors.onStatusUpdate(1900),42);assert.deepEqual(events,['hp']);undo();f.n.actors.onStatusUpdate(1700);assert.deepEqual(events,['hp']);
+ f.ctrl.setConfig({...conf,diagnosticLog:true});f.ctrl.start(true,false);f.step();
+ const state=f.ctrl.journal.export().events.find(e=>e.type==='state');assert.equal(state.summons[0].owner,'Tank');assert.equal(state.summons[0].hp,1700);assert.equal(state.group.some(p=>p.id===30),false);assert.equal(f.requests.length,0);
+});
+test('Summon unchanged HP after confirmed cast causes bounded per-skill backoff',()=>{
+ const f=pantherFixture();f.target(30);f.ctrl.start(false,false);f.step();
+ f.g.manGUI.gauges.set(0,{startedAt:50,remaining:100});f.step();f.step(100);
+ assert(f.ctrl.settling.has(30));const until=f.ctrl.settling.get(30).until;
+ f.step(until-200);assert(f.ctrl.blocked.has('major:30'));assert.equal(f.requests.length,1);
 });
 console.log(`\n${passed} checks passed`);

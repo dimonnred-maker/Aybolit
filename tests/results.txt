@@ -223,10 +223,18 @@ PASS Anakazel all six NPC IDs recognized with special title; minions, removed/de
 PASS Anakazel shield then Mana Burn through normal raid priority, zero keeps maintenance interval
 PASS HP and rejected aggro wakes recover pending without background poll; active gauge never duplicates
 PASS Stale native skill flag with zero gauge cannot block initial or next heal
+PASS Summons captured separately using exact owner, live HP and distance; foreign/hostile/removed NPC excluded
+PASS Summon selects world target exactly once, waits for target confirmation and heals
+PASS Summon never casts after despawn, hostile change, leaving group or disabling option during selection
+PASS Summon healing default on, persisted false respected, no mass or player-only support effects
+PASS Injured player has priority even if summon is critical and target selection pending
+PASS Summon heals to finish, settles on own HP, re-prioritizes players and discovers re-summon
+PASS Summon HP observer sees native status update and unsubscribes; journal separates summons
+PASS Summon unchanged HP after confirmed cast causes bounded per-skill backoff
 
-225 checks passed
+233 checks passed
 Update checks passed: version comparison, invalid manifests, HTTP failure, metadata, exact source bundle.
-PASS actual 0.1.36 payload: SHA-256 and 0.1.35 -> 0.1.36 startup update
+PASS actual 0.1.37 payload: SHA-256 and 0.1.36 -> 0.1.37 startup update
 PASS 14 startup scenarios: version, check, integrity, cache, offline, rollback, injection and storage failures
 PASS separate settings view, main-screen collapsed diagnostics, static reference, navigation while running, saved settings and safe reload (DOM mock)
 PASS settings clear logs with confirmation preserves preferences

@@ -129,6 +129,8 @@ assert.equal(noblesse.checked,true);
 noblesse.checked=false;noblesse.fire('change');
 assert.equal(JSON.parse(memory.get('bishop-helper-v01-settings')).skills.noblesse,false);
 noblesse.checked=true;noblesse.fire('change');
+const summon=getSetting(shadow,'Лечение саммонов');assert.equal(summon.checked,true);
+summon.checked=false;summon.fire('change');assert.equal(JSON.parse(memory.get('bishop-helper-v01-settings')).healSummons,false);
 const follow=getSetting(shadow,'Следовать за танком или лидером'), alert=getSetting(shadow,'Сообщать об атаке на бишопа');
 const oath=getSetting(shadow,'Возвращаться к месту обета вслед за танком или лидером');assert.equal(oath.checked,false);oath.checked=true;oath.fire('change');assert.equal(JSON.parse(memory.get('bishop-helper-v01-settings')).oathReturn,true);
 assert.equal(follow.checked,false);assert.equal(alert.checked,false);

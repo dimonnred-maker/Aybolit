@@ -57,6 +57,23 @@
     if (!a || !b || ![a.x,a.y,a.z,b.x,b.y,b.z].every(finite)) return null;
     return Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
   }
+  const patients=s=>[...s.group,...(s.summons??[])];
+  const patient=(s,id)=>s.group.find(p=>p.id===id)??s.summons?.find(p=>p.id===id);
+  function partySummons(n,me){
+    if(!me)return [];
+    const members=[me,...(n.community?.partyMembers?.values?.()??[])].filter(p=>p?.objectId&&typeof p.name==='string'&&p.name.trim());
+    const owners=new Map(members.map(p=>[p.name,p.objectId]));
+    const out=[];
+    for(const [id,a] of n.actors?.objects?.entries?.()??[]){
+      // Live client: isSummon=true, title=owner nickname, NPC object ID.
+      // No name guess, NPC whitelist, hostile actors or unowned summons.
+      if(a?.isSummon!==true||a.isAttackable!==false||a.isRemoved!==false||a.objectId!==id||!id||!owners.has(a.title)||members.some(p=>p.objectId===id)
+        ||![a.curHp,a.maxHp].every(finite)||a.maxHp<=0)continue;
+      const p=vitals(a,false,distance(n.deps?.render?.player?.position??me,a.actor?.position??a.position),a);
+      out.push({...p,summon:true,owner:a.title,ownerId:owners.get(a.title),npcId:a.npcId});
+    }
+    return out;
+  }
   const MANA_BURN_INTERVAL=10000, BURN_RETRY_GRACE=650, BURN_RESULT_WINDOW=3000, MAJOR_REPEAT_GUARD=250;
   const ZAKEN_ID=29022;
   const RAID_IDS=new Set([29001,29006,29014,29019,29066,29067,29068,29020,29025,29022,29028,29045,29046,29047,29054,29095,22215,22216,22217,25333,25334,25335,25336,25337,25338]);
@@ -80,7 +97,7 @@
   const NOBLESSE_REQUEST_TTL=60000, NOBLESSE_CONFIRM_TTL=10000;
   const OATH_ID=49807, OATH_DELAY=5000, OATH_STOP_WAIT=1800;
   const ATTACK_MESSAGE='===МЕНЯ БЬЮТ===';
-  const VERSION='0.1.36';
+  const VERSION='0.1.37';
   const START_MESSAGE='===Бот "Айболит" версия '+VERSION+' активирован===';
   const STOP_MESSAGE='===Бот "Айболит" выключен===';
   const ALERT_INTERVAL=10000, ALERT_MAX_AGE=1000, FOLLOW_STOP_TIMEOUT=30000;
@@ -196,6 +213,7 @@
         member.corpse=live&&actor.isDead===true&&p.curHp===0;
         group.push(member);
       }
+      const summons=partySummons(n,me);
       let strings;
       try { strings=n.ui?.getStrings?.(); } catch { /* game resources may still be loading */ }
       // Status UI is authoritative for effects; unknown data is not an empty list.
@@ -261,11 +279,18 @@
       const nativeBusy=liveSelf&&(selfActor.skill!=null||selfActor.pendingSkill!=null);
       const enemy=n.actors.objects?.get?.(bossId);
       const boss=bossValid(enemy,strings)?{id:enemy.objectId,npcId:enemy.npcId,name:enemy.name,distance:distance(n.deps?.render?.player?.position??me,enemy.actor?.position??enemy.position)}:null;
-      return {boss,bossDiagnostic:collectUnknown&&bossId!=null?bossInfo(enemy,strings):null,damageVitals,game:g,network:n, self:group[0],group,skills,oath,tankRoster,tankName,inParty:inParty(n,me.objectId),follow:followState(n,me,tankId),cast,castStart:gauge?.startedAt??null,nativeIdle,nativeBusy,gameNow,target:n.getTargetId(),
+      return {boss,bossDiagnostic:collectUnknown&&bossId!=null?bossInfo(enemy,strings):null,damageVitals,game:g,network:n, self:group[0],group,summons,skills,oath,tankRoster,tankName,inParty:inParty(n,me.objectId),follow:followState(n,me,tankId),cast,castStart:gauge?.startedAt??null,nativeIdle,nativeBusy,gameNow,target:n.getTargetId(),
         castSpd:me.castSpd, shots:blessedShotState(n,strings), ore:itemCount(inv,ITEMS.ore), potions:itemCount(inv,ITEMS.mana), holyWater:itemCount(inv,ITEMS.holyWater),
         potionObjectId:pot?.objectId??null,potionCooldown:itemCooldown(n.items.sharedItemReuse,ITEMS.mana,this.now()),potionReceived:pc?.receivedAt??null};
     }
     select(s,id) { if(s.network.getTargetId()!==id)s.network.requestPartyMemberAction(id,false,false); }
+    selectSummon(s,id) {
+      // Use the ordinary world-object selection path, not party-member action.
+      if(s.network.getTargetId()!==id&&typeof s.network.session?.game?.action==='function'){
+        const pos=s.network.deps?.render?.player?.position??s.network.actors.userInfo;
+        s.network.session.game.action(id,pos,false);
+      }
+    }
     selectEnemy(s,id) {
       if(s.network.getTargetId()!==id)s.network.session.game.action(id,s.network.deps.render.player.position,false);
     }
@@ -475,13 +500,14 @@
       const snapshot=()=>{
         const me=n?.actors?.userInfo,actor=n?.actors?.objects?.get?.(me?.objectId);
         return [me?.objectId,me?.curHp,me?.maxHp,me?.curMp,actor?.curHp,actor?.maxHp,
-          ...Array.from(n.community?.partyMembers?.values?.()??[],p=>[p.objectId,p.curHp,p.maxHp,p.curMp].join(':'))].join('|');
+          ...Array.from(n.community?.partyMembers?.values?.()??[],p=>[p.objectId,p.curHp,p.maxHp,p.curMp].join(':')),
+          ...partySummons(n,me).map(p=>[p.id,p.hp,p.maxHp,p.dead,p.ownerId].join(':'))].join('|');
       };
       let previous=snapshot();
       const changed=()=>{const current=snapshot();if(current!==previous){previous=current;emit('hp');}};
       // Native status events run even when the party window is not redrawn.
       // Compare only after the original method has applied its local state.
-      for(const [object,key] of [[n?.community,'onStatusUpdate'],[n?.actors,'onUserInfo'],[n?.ui?.partyWnd,'update']]){
+      for(const [object,key] of [[n?.community,'onStatusUpdate'],[n?.actors,'onStatusUpdate'],[n?.actors,'onUserInfo'],[n?.ui?.partyWnd,'update']]){
         if(typeof object?.[key]!=='function')continue;
         try{
           const original=object[key],own=Object.getOwnPropertyDescriptor(object,key);
@@ -779,6 +805,7 @@
       const state={
         thresholds:c.config,active:[...c.active],emergencyCare:[...c.emergencyCare],settling:[...c.settling.keys()],blocked:[...c.blocked],
         group:s.group.map(p=>({id:p.id,name:p.name,hp:p.hp,maxHp:p.maxHp,mp:p.mp,maxMp:p.maxMp,distance:p.distance,dead:p.dead,corpse:!!p.corpse,celestial:p.celestial??null,noblesse:p.noblesse??null,lossRate:p.lossRate??0,effects:p.effects??null,unrecognizedDebuffs:p.unrecognizedDebuffs??null,magicBlocked:!!p.magicBlocked})),
+        summons:(s.summons??[]).map(p=>({id:p.id,name:p.name,owner:p.owner,ownerId:p.ownerId,npcId:p.npcId,hp:p.hp,maxHp:p.maxHp,distance:p.distance,dead:p.dead,lossRate:p.lossRate??0})),
         skills:Object.fromEntries(Object.entries(s.skills).map(([k,v])=>[k,{level:v.level,ready:v.ready,cooldown:v.cooldown,mp:v.mp,time:v.time,range:v.range??null,heal:v.heal??null}])),
         resources:{ore:s.ore,holyWater:s.holyWater,potions:s.potions,potionCooldown:s.potionCooldown,shots:s.shots},
         target:s.target,cast:s.cast,castStart:s.castStart,nativeIdle:s.nativeIdle??null,nativeBusy:s.nativeBusy??null,gameNow:s.gameNow??null,phase:c.pending?.phase??null,pending:c.pending?.action?.key??null,potionPending:!!c.potionPending,
@@ -911,8 +938,10 @@
       this.cycleHadCare=false;this.groupContinuing=false;this.config.groupContinuing=false;
     }
     refreshActive(s){
-      this.active=C.updateActive(s.group,this.active,this.config);
-      this.emergencyCare=C.updateEmergency(s.group,this.emergencyCare,this.config,this.active);
+      const playerActive=C.updateActive(s.group,this.active,this.config);
+      const summonActive=this.config.healSummons?C.updateActive(s.summons??[],this.active,C.summonConfig(this.config)):new Set();
+      this.active=new Set([...playerActive,...summonActive]);
+      this.emergencyCare=C.updateEmergency(patients(s),this.emergencyCare,this.config,this.active);
       if(this.active.size)this.cycleHadCare=true;
     }
     capture(){
@@ -1191,7 +1220,7 @@
       return false;
     }
     restoreDiagnostic(s,decision){
-      return s.group.filter(p=>C.alive(p)&&C.pct(p.hp,p.maxHp)<this.config.finish&&
+      return patients(s).filter(p=>(!p.summon||this.config.healSummons)&&C.alive(p)&&C.pct(p.hp,p.maxHp)<this.config.finish&&
         (this.active.has(p.id)||C.pct(p.hp,p.maxHp)<=this.config.start)).map(p=>{
         const k=s.skills.restore,plan=C.restorePlan(s,p,this.config,this.emergencyCare.has(p.id)),blockers=[...plan.blockers];
         if(!C.healEligible(p))blockers.push('heal-excluded');
@@ -1281,7 +1310,8 @@
     hasReachableCare(s){
       const range=this.config.skills.group?Math.max(this.config.singleRange,this.config.groupRange):this.config.singleRange;
       return this.settling.size>0||s.group.some(p=>C.healEligible(p)&&C.inRange(p,range)&&C.pct(p.hp,p.maxHp)<this.config.finish&&
-        (this.active.has(p.id)||this.effects.stabilize.has(p.id)||C.pct(p.hp,p.maxHp)<=this.config.start));
+        (this.active.has(p.id)||this.effects.stabilize.has(p.id)||C.pct(p.hp,p.maxHp)<=this.config.start))||
+        this.config.healSummons&&(s.summons??[]).some(p=>C.healEligible(p)&&C.inRange(p,this.config.singleRange)&&C.pct(p.hp,p.maxHp)<this.config.finish&&(this.active.has(p.id)||C.pct(p.hp,p.maxHp)<=this.config.start));
     }
     choose(s,t){
       const normal=C.chooseAction(s,this.active,this.config,new Set(this.blocked.keys()),new Set(this.settling.keys()),this.effects,t,this.prayerDue,this.emergencyCare);
@@ -1323,10 +1353,14 @@
       }
       return normal;
     }
-    selectAction(s,a){if(ENEMY_SKILLS.has(a.key))this.adapter.selectEnemy(s,a.targetId);else this.adapter.select(s,a.targetId);}
+    selectAction(s,a){if(a.summon)this.adapter.selectSummon?.(s,a.targetId);else if(ENEMY_SKILLS.has(a.key))this.adapter.selectEnemy(s,a.targetId);else this.adapter.select(s,a.targetId);}
     validTarget(s,a){
       if(ENEMY_SKILLS.has(a.key))return s.boss?.id===a.targetId&&this.raid?.bossId===a.targetId&&s.boss.npcId===this.raid.npcId&&
         (a.key==='mightOfHeaven'?s.boss.npcId===ZAKEN_ID:s.boss.npcId!==ZAKEN_ID)&&finite(s.boss.distance)&&s.boss.distance<=(s.skills[a.key]?.range??SKILLS[a.key].range);
+      if(a.summon){
+        const p=s.summons?.find(p=>p.id===a.targetId);
+        return this.config.healSummons&&['major','battle','restore'].includes(a.key)&&C.healEligible(p)&&C.inRange(p,Math.min(this.config.singleRange,s.skills[a.key]?.range??Infinity));
+      }
       const p=s.group.find(p=>p.id===a.targetId);
       if(a.key==='noblesse')return this.noblesseQueue.get(a.targetId)?.phase==='queued'&&this.noblesseTarget(s,p);
       if(a.type==='heal'&&!C.healEligible(p))return false;
@@ -1533,7 +1567,7 @@
       const need=p=>C.healEligible(p)&&C.alive(p)&&(this.active.has(p.id)||C.pct(p.hp,p.maxHp)<=c.start);
       const mass=s.group.filter(p=>C.healEligible(p)&&C.inRange(p,c.groupRange)&&(C.pct(p.hp,p.maxHp)<=c.groupStart||c.groupContinuing&&need(p)));
       const alerts=[];
-      if(known('group')&&mass.length>=c.groupMin&&s.ore<4||known('major')&&s.ore<1&&s.group.some(p=>C.inRange(p,c.singleRange)&&need(p)))alerts.push(['ore','Spirit Ore']);
+      if(known('group')&&mass.length>=c.groupMin&&s.ore<4||known('major')&&s.ore<1&&patients(s).some(p=>(!p.summon||c.healSummons)&&C.inRange(p,c.singleRange)&&need(p)))alerts.push(['ore','Spirit Ore']);
       if(known('noblesse')&&s.ore<5&&[...this.noblesseQueue].some(([id,q])=>q.phase==='queued'&&this.noblesseTarget(s,s.group.find(p=>p.id===id))))alerts.push(['ore','Spirit Ore']);
       if(known('cleanse')&&s.holyWater<1&&s.group.some(p=>C.inRange(p,c.singleRange)&&this.effects.for(p).some(e=>['silence','doom','fear'].includes(e.category)||e.tries>=2)))alerts.push(['water',"Einhasad's Holy Water"]);
       if(c.potion&&s.potions===0&&C.pct(s.self.mp,s.self.maxMp)<=c.potionMp)alerts.push(['mana','зелий маны']);
@@ -1556,9 +1590,9 @@
       // Individual failed requests are backed off; other patients remain eligible.
     }
     updateLoss(s,t) {
-      const present=new Set(s.group.map(p=>p.id));
+      const present=new Set(patients(s).map(p=>p.id));
       for(const id of this.loss.keys())if(!present.has(id))this.loss.delete(id);
-      for(const p of s.group) {
+      for(const p of patients(s)) {
         let v=this.loss.get(p.id);
         if(!v)v={hp:p.hp,at:t,rate:0,rateAt:t};
         v.rate*=Math.exp(-Math.max(0,t-v.rateAt)/3000);v.rateAt=t;
@@ -1601,9 +1635,13 @@
       // A completed gauge can precede the HP packet. Suppress only affected patients;
       // other injured characters are still eligible immediately.
       for(const [id,q] of this.settling){
-        const p=s.group.find(x=>x.id===id);
+        const p=patient(s,id);
+        if(p?.summon&&this.config.healSummons&&t>=q.until&&p.hp===q.hp&&q.summonSkill){
+          this.blocked.set(q.summonSkill+':'+id,t+RETRY_TIMEOUT);
+          this.log('Саммон: нет изменения HP после ' + SKILLS[q.summonSkill].name);
+        }
         if(C.healEligible(p)&&C.alive(p) && q.balance && p.hp<q.hp && C.pct(p.hp,p.maxHp)<this.config.finish)this.active.add(id);
-        if(!C.healEligible(p)||!C.alive(p) || t>=q.until || (!q.balance && p.hp>=p.maxHp*this.config.finish/100) || Math.abs(p.hp-q.hp)>=q.minChange)
+        if(!C.healEligible(p)||!C.alive(p) || p.summon&&!this.config.healSummons || t>=q.until || (!q.balance && p.hp>=p.maxHp*this.config.finish/100) || Math.abs(p.hp-q.hp)>=q.minChange)
           this.settling.delete(id);
       }
       // Do not reselect thresholds until every active patient is done and the last
@@ -1615,7 +1653,7 @@
       this.updateAux(s,t);const choose=()=>this.choose(s,t);
       if(this.journal.active)this.journal.snapshot(s,this,t,choose);
       if(this.dry){
-        const a=choose();this.status=a?`Симуляция: ${SKILLS[a.key].name} — ${s.group.find(p=>p.id===a.targetId)?.name??a.reason}`:
+        const a=choose();this.status=a?`Симуляция: ${SKILLS[a.key].name} — ${patient(s,a.targetId)?.name??a.reason}`:
           C.potionNeeded(s,this.config)?'Симуляция: зелье маны':'Симуляция: ожидание';return;
       }
       this.startNotice(s,t);this.observePeriodicDamage(s,t);this.flushHit(s,t);this.observeFollow(s);this.resourceAlerts(s,t);this.tankNotice(s,t);this.raidNotices(s);
@@ -1643,7 +1681,7 @@
           // Situation changed while waiting; recompute, not a stale queued cast.
         }else if(t>=q.until)this.fail(q.action,'Цель не подтвердилась');
         else {const urgent=choose();const patient=s.group.find(p=>p.id===urgent?.targetId);
-          if((AUX.has(q.action.key)&&(!urgent||urgent.key!==q.action.key||urgent.targetId!==q.action.targetId))||urgent&&(urgent.key==='cleanse'&&urgent.debuff==='silence'&&urgent.targetId!==q.action.targetId&&!(q.action.key==='cleanse'&&q.action.debuff==='silence'&&this.effects.for(s.group.find(p=>p.id===q.action.targetId)??{}).some(e=>e.category==='silence'))||urgent.targetId===null||urgent.targetId!==q.action.targetId&&patient&&C.pct(patient.hp,patient.maxHp)<=40)){this.pending=null;this.log('Пересмотр цели: срочное действие');}
+          if((q.action.summon&&(!urgent||!urgent.summon||urgent.targetId!==q.action.targetId))||(AUX.has(q.action.key)&&(!urgent||urgent.key!==q.action.key||urgent.targetId!==q.action.targetId))||urgent&&(urgent.key==='cleanse'&&urgent.debuff==='silence'&&urgent.targetId!==q.action.targetId&&!(q.action.key==='cleanse'&&q.action.debuff==='silence'&&this.effects.for(s.group.find(p=>p.id===q.action.targetId)??{}).some(e=>e.category==='silence'))||urgent.targetId===null||urgent.targetId!==q.action.targetId&&patient&&C.pct(patient.hp,patient.maxHp)<=40)){this.pending=null;this.log('Пересмотр цели: срочное действие');}
           else {this.status='Выбор цели';return;}}
       } else if(q?.phase==='start'){
         if(q.nativeStart){
@@ -1711,14 +1749,14 @@
         this.log('Соски: запрос не отправлен; лечение продолжается');
       }
     }
-    baseline(s,a){return new Map(s.group.filter(p=>a.affected.includes(p.id)).map(p=>[p.id,p.hp]));}
+    baseline(s,a){return new Map(patients(s).filter(p=>a.affected.includes(p.id)).map(p=>[p.id,p.hp]));}
     sendHeal(s,a,t){
       // Re-read positions and the entire healing decision immediately before sending.
       const fresh=this.capture();
       if(!fresh || fresh.game!==this.game || fresh.network!==this.network || fresh.self.id!==this.character || !C.alive(fresh.self))return;
       // The actor skill object can outlive a cast; it is diagnostic only.
       if(fresh.cast!==0)return;
-      for(const p of fresh.group)p.lossRate=this.loss.get(p.id)?.rate??p.lossRate??0;
+      for(const p of patients(fresh))p.lossRate=this.loss.get(p.id)?.rate??p.lossRate??0;
       this.refreshActive(fresh);
       this.effects.update(fresh.group);
       this.updateAux(fresh,t);const current=this.choose(fresh,t);
@@ -1732,13 +1770,13 @@
       }
       if(a.key==='major'&&t<this.majorReadyAt){this.status='Major Heal: ожидание готовности';return;}
       this.maintainShots(s,t);
-      for(const id of a.affected){const p=s.group.find(p=>p.id===id);if(C.healEligible(p)&&C.alive(p)&&C.pct(p.hp,p.maxHp)<this.config.finish&&(this.active.has(id)||C.pct(p.hp,p.maxHp)<=this.config.groupStart||a.key==='balance'||a.key==='bene'))this.active.add(id);}
+      for(const id of a.affected){const p=patient(s,id);if(C.healEligible(p)&&C.alive(p)&&C.pct(p.hp,p.maxHp)<this.config.finish&&(this.active.has(id)||C.pct(p.hp,p.maxHp)<=this.config.groupStart||a.key==='balance'||a.key==='bene'))this.active.add(id);}
       if(this.active.size)this.cycleHadCare=true;
       this.pending={phase:'start',action:a,requestedAt:t,until:t+(this.skillCleanup?FAST_START_TIMEOUT:START_TIMEOUT),gaugeBefore:s.castStart,cdBefore:s.skills[a.key].cdStart,baseline:this.baseline(s,a)};
       if(a.key==='celestial'&&this.raid){this.raid.shieldWanted=false;this.raid.shieldSent=t;}
       if(a.key==='noblesse'){const q=this.noblesseQueue.get(a.targetId);q.phase='casting';q.until=Infinity;this.journal.add('noblesse-queue',{id:a.targetId,phase:'casting'});}
       this.adapter.cast(s,a.skillId);
-      const target=s.group.find(p=>p.id===a.targetId);
+      const target=patient(s,a.targetId);
       this.log(`${SKILLS[a.key].name}${target?' → '+target.name:' · '+a.reason}`);
       if(this.journal.active)this.journal.add('cast-request',{skillId:a.skillId,key:a.key,targetId:a.targetId,affected:a.affected,reason:a.reason});
       this.status=`Запрос: ${SKILLS[a.key].name}`;
@@ -1787,13 +1825,13 @@
       if(q.action.key==='balance')this.balanceUntil=Math.max(this.balanceUntil,t+1500);
       if(RES.has(q.action.key))for(const id of q.action.affected){const p=s.group.find(p=>p.id===id);if(p&&!C.alive(p))this.resWait.set(id,t+60000);}
       for(const [id,hp] of (AUX.has(q.action.key)?[]:q.baseline)){
-        const p=s.group.find(p=>p.id===id);if(!C.healEligible(p)||!C.alive(p))continue;
+        const p=patient(s,id);if(!C.healEligible(p)||!C.alive(p)||p.summon&&!this.config.healSummons)continue;
         const estimated=q.action.key==='restore'?p.maxHp*0.3:q.action.key==='balance'||q.action.key==='bene'?p.maxHp*0.2:(s.skills[q.action.key]?.heal||500);
         const minChange=Math.max(50,Math.min(estimated*0.15,Math.abs(p.maxHp-hp)*0.45));
         const balance=q.action.key==='balance';
         if(balance && p.hp<hp && C.pct(p.hp,p.maxHp)<this.config.finish)this.active.add(id);
         if(Math.abs(p.hp-hp)<minChange && (balance || C.pct(p.hp,p.maxHp)<this.config.finish))
-          this.settling.set(id,{hp,until:t+(this.emergencyCare.has(id)&&C.pct(p.hp,p.maxHp)<=40?EMERGENCY_HP_TIMEOUT:HP_TIMEOUT),minChange,balance});
+          this.settling.set(id,{hp,until:t+(this.emergencyCare.has(id)&&C.pct(p.hp,p.maxHp)<=40?EMERGENCY_HP_TIMEOUT:HP_TIMEOUT),minChange,balance,...(p.summon?{summonSkill:q.action.key}:{})});
       }
       this.log(`${SKILLS[q.action.key].name}: индикатор завершён`);
       if(this.journal.active)this.journal.add('cast-result',{key:q.action.key,targetId:q.action.targetId,outcome:'cast-indicator-ended',elapsedMs:t-(q.requestedAt??t),expectedEnd:q.expectedEnd??null,nativeStop:q.nativeStop??null,observedEnd:t,cast:s.cast,nativeIdle:s.nativeIdle??null,native:!!q.nativeStart});

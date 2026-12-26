@@ -27,7 +27,7 @@
   const DEFAULTS = Object.freeze({ start: 78, startMax:90, finish: 95, finishMax:100, emergency: 40, emergencyMax:40, restoreDeficit: 30, restoreDeficitMax:40,
     groupStart: 78, groupStartMax:90, groupMin: 2, balanceCritical: 30, balanceSafe: 45, beneCritical: 25,
     potionMp: 60, potionMpMax:70, singleRange: 600, groupRange: 740,
-    skills: Object.freeze(Object.fromEntries(Object.keys(SKILLS).map(k => [k,!['celestial','manaBurn','mightOfHeaven'].includes(k)]))), potion: true, followLeader: false, attackAlert: false, oathReturn: false, resourceAlert: false, diagnosticLog: false });
+    skills: Object.freeze(Object.fromEntries(Object.keys(SKILLS).map(k => [k,!['celestial','manaBurn','mightOfHeaven'].includes(k)]))), potion: true, healSummons: true, followLeader: false, attackAlert: false, oathReturn: false, resourceAlert: false, diagnosticLog: false });
   const RANGE_KEYS=Object.freeze(['start','finish','emergency','groupStart','potionMp','restoreDeficit']);
   const finite = Number.isFinite;
   const pct = (hp, max) => max > 0 ? 100 * hp / max : 0;
@@ -57,7 +57,7 @@
     c.singleRange = clamp(c.singleRange,1,600);
     c.groupRange = clamp(c.groupRange,1,740);
     for (const k of Object.keys(SKILLS)) if (typeof raw.skills?.[k] === 'boolean') c.skills[k] = raw.skills[k];
-    for(const k of ['potion','followLeader','attackAlert','oathReturn','resourceAlert','diagnosticLog'])if(typeof raw[k]==='boolean')c[k]=raw[k];
+    for(const k of ['potion','healSummons','followLeader','attackAlert','oathReturn','resourceAlert','diagnosticLog'])if(typeof raw[k]==='boolean')c[k]=raw[k];
     return c;
   }
   // Sample inclusive integer boundaries once, then carry them through the whole cycle.
@@ -126,7 +126,7 @@
     const data = k => s.skills[k];
     const ready = (k,p) => {
       const d = data(k), def = SKILLS[k];
-      return c.skills[k] && d?.ready === true && s.self.mp >= d.mp && s.ore >= def.ore && !blocked.has(k+':*') && (!p || (!blocked.has(k+':'+p.id)&&!blocked.has('target:'+p.id)));
+      return c.skills[k] && d?.ready === true && s.self.mp >= d.mp && s.ore >= def.ore && !blocked.has(k+':*') && (!p || (!blocked.has(k+':'+p.id)&&!blocked.has('target:'+p.id)&&(!p.summon||inRange(p,Math.min(c.singleRange,d.range??Infinity)))));
     };
     const action = (k,p,reason, targets = []) => ({ type:'heal', key:k, skillId:SKILLS[k].id, targetId:p?.id ?? null,
       reason, affected:p ? [p.id] : targets.map(t=>t.id) });
@@ -183,6 +183,14 @@
     }
     if(groupAll.some(p=>need(p)&&!settling.has(p.id)&&hpct(p)<30)&&ready('group'))return action('group',null,'Экстренный массовый хил: одиночный недоступен',groupAll);
     return null;
+  }
+  // Summons use the same single-target healing policy, but are never part
+  // of the player-only group calculations, including emergency mass heals.
+  function summonConfig(c){return {...c,groupContinuing:false,skills:{...c.skills,group:false,balance:false,bene:false}};}
+  function chooseSummon(s,active,c,blocked,settling,emergencyCare){
+    if(!c.healSummons||!s.summons?.length)return null;
+    const a=choose({...s,group:s.summons},active,summonConfig(c),blocked,settling,emergencyCare);
+    return a?{...a,summon:true,reason:'Саммон: '+a.reason}:null;
   }
   // Exact whitelist from the original 436 dictionary records, plus live-confirmed effects Curse Fear (1169) and dinosaur Silence (5081).
   const CATEGORIES=Object.freeze({
@@ -282,6 +290,12 @@
     if(cheap)return cheap;
     // A freshly completed heal may have no HP packet yet. Never fill that settling
     // window with a buff while the group is still in an active healing cycle.
+    // Player healing and cures always get first choice. A critical player
+    // waiting for an HP update keeps priority over a summon.
+    if(!s.group.some(p=>healEligible(p)&&inRange(p,c.groupRange)&&care.has(p.id)&&emergencyCare.has(p.id)&&settling.has(p.id)&&pct(p.hp,p.maxHp)<=40)){
+      const summon=chooseSummon(s,care,c,blocked,settling,emergencyCare);
+      if(summon)return summon;
+    }
     const injured=s.group.some(p=>healEligible(p)&&inRange(p,c.groupRange)&&((care.has(p.id)&&pct(p.hp,p.maxHp)<c.finish)||pct(p.hp,p.maxHp)<=c.start));
     if(!injured&&!settling.size&&t>=prayerDue&&ready('prayer'))return action('prayer',null,'Обновление Prayer');
     return null;
@@ -290,5 +304,5 @@
     return c.potion && alive(s?.self) && s.self.maxMp>0 && pct(s.self.mp,s.self.maxMp)<=c.potionMp &&
       s.potions>0 && s.potionCooldown===0;
   }
-  return {ITEMS,SKILLS,DEFAULTS,RANGE_KEYS,config,sampleThreshold,cycleConfig,pct,alive,inRange,healEligible,updateActive,updateEmergency,restorePlan,choose,potionNeeded,classify,Effects,chooseAction,CATEGORIES};
+  return {ITEMS,SKILLS,DEFAULTS,RANGE_KEYS,config,sampleThreshold,cycleConfig,pct,alive,inRange,healEligible,updateActive,updateEmergency,restorePlan,choose,summonConfig,chooseSummon,potionNeeded,classify,Effects,chooseAction,CATEGORIES};
 });
